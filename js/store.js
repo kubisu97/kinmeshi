@@ -13,7 +13,9 @@ const DEFAULT_STATE = () => ({
     activity: 'mid', // low / mid / high（活動量）
     notifyTime: '21:00',
     restSec: 90,     // レストタイマー秒数
+    trainer: { url: '', token: '', gym: 'lifefit' }, // LINEトレーナー（GAS）との接続
   },
+  remote: { meals: {}, weights: [], plans: {}, syncedAt: 0, fullPushed: false, lineLinked: false }, // トレーナー側から届いたデータ（食事・体重・メニュー）
   inbody: [],                    // {id, date, weight, bf, muscle, bmr, seg, score}
   routines: [],                  // {id, name, items:[{exId, sets:[{w,r}]}]}
   mealFavs: [],                  // {id, name, kcal, p, f, c, items}
@@ -45,6 +47,8 @@ function loadState() {
       if (!state.mealFavs) state.mealFavs = [];
       if (!state.progressPhotos) state.progressPhotos = [];
       if (!Array.isArray(state.advisorChat)) state.advisorChat = [];
+      if (!state.settings.trainer) state.settings.trainer = DEFAULT_STATE().settings.trainer;
+      if (!state.remote) state.remote = DEFAULT_STATE().remote;
       return;
     }
   } catch (e) { console.warn('loadState failed', e); }
@@ -58,6 +62,7 @@ function saveState() {
     console.error('saveState failed', e);
     if (typeof toast === 'function') toast('保存に失敗しました（容量不足の可能性）');
   }
+  if (typeof onStateSaved === 'function') onStateSaved(); // トレーナーへの同期を予約
 }
 
 function uid() {
@@ -89,7 +94,14 @@ function allExercises() { return PRESET_EXERCISES.concat(state.customExercises);
 function exById(id) { return allExercises().find(e => e.id === id) || null; }
 
 /* ---------- 集計 ---------- */
-function mealsOf(date) { return state.meals[date] || []; }
+/* 食事 = この端末に残っている以前の記録 ＋ LINEでトレーナーに送った記録（時刻順） */
+function mealsOf(date) {
+  const local = state.meals[date] || [];
+  const remote = (state.remote && state.remote.meals && state.remote.meals[date]) || [];
+  if (!remote.length) return local;
+  return local.concat(remote.map(m => ({ ...m, line: true })))
+    .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+}
 function workoutOf(date) { return state.workouts[date] || null; }
 
 function mealTotals(date) {
@@ -182,6 +194,19 @@ function addInbody(rec) {
   saveState();
 }
 
+/* 体重の記録 = InBodyの測定 ＋ LINEで送った体重（日付順。同じ日はLINEの値を優先） */
+function bodyRecords() {
+  const byDate = new Map();
+  for (const r of state.inbody || []) { if (r.date && r.weight != null) byDate.set(r.date, { date: r.date, weight: num(r.weight), bf: r.bf != null ? num(r.bf) : null, muscle: r.muscle != null ? num(r.muscle) : null }); }
+  for (const w of (state.remote && state.remote.weights) || []) {
+    if (!w.date || !(num(w.kg) > 0)) continue;
+    const prev = byDate.get(w.date);
+    byDate.set(w.date, { date: w.date, weight: num(w.kg), bf: w.bf != null ? num(w.bf) : (prev ? prev.bf : null), muscle: prev ? prev.muscle : null, line: true });
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+function latestWeight() { const r = bodyRecords(); return r.length ? r[r.length - 1] : null; }
+
 /* ---------- 写真（IndexedDB） ---------- */
 const PHOTO_DB = 'kinmeshi-photos';
 let _idb = null;
@@ -242,6 +267,7 @@ async function exportData() {
   // セキュリティ: APIキーはバックアップに含めない（端末の外に出さない）
   const safeState = JSON.parse(JSON.stringify(state));
   if (safeState.settings) safeState.settings.apiKey = '';
+  if (safeState.settings && safeState.settings.trainer) { safeState.settings.trainer.url = ''; safeState.settings.trainer.token = ''; } // 接続コードも同じ扱い
   const blob = new Blob([JSON.stringify({ app: 'kinmeshi', ver: 1, state: safeState, photos })], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -255,8 +281,10 @@ async function importData(file) {
   if (!obj || obj.app !== 'kinmeshi' || !obj.state) throw new Error('筋メシのバックアップファイルではありません');
   // 端末に設定済みのAPIキーは引き継ぐ（バックアップには含まれないため）
   const currentKey = state && state.settings ? state.settings.apiKey : '';
+  const currentTrainer = state && state.settings ? state.settings.trainer : null;
   state = obj.state;
   if (state.settings && !state.settings.apiKey) state.settings.apiKey = currentKey || '';
+  if (state.settings && currentTrainer && !(state.settings.trainer && state.settings.trainer.token)) state.settings.trainer = currentTrainer;
   saveState();
   if (Array.isArray(obj.photos)) {
     for (const ph of obj.photos) { if (ph && ph.id) await photoPut(ph.id, ph.data); }

@@ -15,6 +15,8 @@ function renderSettings(el) {
   el.innerHTML = `
     <header class="screen-head"><h1 class="screen-title">設定</h1></header>
 
+    ${trainerSettingsHtml()}
+
     <section class="card">
       <h2 class="card-title">プロフィールと目標</h2>
       <div class="form-grid">
@@ -112,44 +114,22 @@ function renderSettings(el) {
     </section>
 
     <section class="card">
-      <h2 class="card-title">毎日の通知</h2>
-      <div class="form-grid">
-        <label class="f-label">通知したい時刻<input type="time" class="input" id="st-notify" value="${s.notifyTime}"></label>
-        <div class="hint">iPhoneの「ショートカット」アプリで一度だけ設定すると、毎日「今日は何食べましたか？」と通知が届きます。</div>
-        <details class="guide">
-          <summary>設定手順を見る（2分）</summary>
-          <ol class="guide-steps">
-            <li>「ショートカット」アプリを開く → 下の「オートメーション」タブ</li>
-            <li>右上「＋」→「時刻」を選ぶ → <b id="st-notify-echo">${s.notifyTime}</b>・毎日 に設定</li>
-            <li>「すぐに実行」を選んで「次へ」</li>
-            <li>アクションで「通知を表示」を検索して追加</li>
-            <li>本文に「今日は何食べましたか？📷 筋メシで記録しよう」と入力</li>
-            <li>「完了」で終わり。明日から毎日届きます 🎉</li>
-          </ol>
-        </details>
-      </div>
-    </section>
-
-    <section class="card">
       <h2 class="card-title">データ</h2>
       <div class="form-grid">
-        <div class="btn-row">
-          <button class="btn ghost" id="st-meal-csv">📄 食事をCSVで取り込む</button>
-          <button class="btn ghost" id="st-meal-out">📤 食事をCSVで書き出す</button>
-        </div>
         <div class="btn-row">
           <button class="btn ghost" id="st-export">バックアップ書き出し</button>
           <button class="btn ghost" id="st-import">読み込み</button>
         </div>
-        <div class="hint">データはすべてこのiPhoneの中に保存されます。機種変更の前や月1回のバックアップをおすすめします。</div>
+        <div class="hint">筋トレの記録はこのiPhoneの中に保存されます。LINEトレーナーとつないでいる間は、トレーナー側（自分のGoogleスプレッドシート）にも送られます。食事と体重はスプレッドシートに記録されます。機種変更の前や月1回のバックアップをおすすめします。</div>
         <button class="btn danger ghost small" id="st-reset">全データを削除</button>
       </div>
     </section>
 
-    <div class="about">筋メシ v2.13.0 ・ あなた専用の筋トレ＆食事管理</div>
+    <div class="about">筋メシ v3.0.0 ・ あなた専用の筋トレ＆食事管理</div>
   `;
 
   const $ = id => el.querySelector(id);
+  wireTrainerSettings(el);
 
   // プロフィール・目標
   const saveTargets = () => {
@@ -245,19 +225,7 @@ function renderSettings(el) {
     }
   });
 
-  // 通知時刻
-  $('#st-notify').addEventListener('change', () => {
-    state.settings.notifyTime = $('#st-notify').value || '21:00';
-    saveState();
-    el.querySelector('#st-notify-echo').textContent = state.settings.notifyTime;
-  });
-
   // データ
-  $('#st-meal-csv').addEventListener('click', () => openMealImport());
-  $('#st-meal-out').addEventListener('click', async () => {
-    const r = await saveTextFile(`kinmeshi_meals_${todayStr().replace(/-/g, '')}.csv`, mealsCsvText());
-    if (r !== 'cancel') toast('食事の記録をCSVで書き出しました');
-  });
   $('#st-export').addEventListener('click', () => exportData().then(() => toast('バックアップを書き出しました')));
   $('#st-import').addEventListener('click', () => document.getElementById('import-input').click());
   $('#st-reset').addEventListener('click', async () => {
@@ -266,6 +234,92 @@ function renderSettings(el) {
       try { indexedDB.deleteDatabase(PHOTO_DB); } catch (e) { /* noop */ }
       location.reload();
     }
+  });
+}
+
+/* ---------- LINEトレーナー連携 ---------- */
+function trainerSettingsHtml() {
+  const cfg = trainerCfg();
+  const linked = trainerLinked();
+  const r = state.remote || {};
+  const gymSel = `
+        <label class="f-label">通っているジム（メニューに使う種目）
+          <select class="input" id="tr-gym">
+            ${Object.keys(TRAINER_GYMS).map(k => `<option value="${k}" ${cfg.gym === k ? 'selected' : ''}>${esc(TRAINER_GYMS[k])}</option>`).join('')}
+          </select>
+        </label>`;
+  if (!linked) {
+    return `
+    <section class="card" id="trainer-settings">
+      <h2 class="card-title">🧑‍🏫 LINEトレーナー連携</h2>
+      <div class="form-grid">
+        <div class="hint">LINEのトレーナーとつなぐと、毎朝のメニューがこのアプリに届き、筋トレの記録がトレーナーに伝わります。食事と体重はLINEで送るだけで記録されます。</div>
+        <label class="f-label">接続コード
+          <textarea class="input" id="tr-code" rows="3" placeholder="LINEでトレーナーに「接続コード」と送ると届く、KM1. で始まるコードを貼る" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        </label>
+        <button class="btn primary" id="tr-link">つなぐ</button>
+        <div class="an-note" id="tr-out" style="display:none"></div>
+        ${gymSel}
+      </div>
+    </section>`;
+  }
+  return `
+    <section class="card" id="trainer-settings">
+      <h2 class="card-title">🧑‍🏫 LINEトレーナー連携</h2>
+      <div class="form-grid">
+        <div class="tr-status" id="tr-status">✅ つながっています<br><span class="muted">${syncStatusText()}${r.syncedAt && !r.lineLinked ? '<br>※LINE側がまだ未登録です。LINEでトレーナーに何か送ってください' : ''}</span></div>
+        ${gymSel}
+        <div class="btn-row">
+          <button class="btn danger ghost" id="tr-unlink">接続を解除</button>
+          <button class="btn ghost" id="tr-sync">今すぐ同期</button>
+        </div>
+        <div class="hint">食事・体重・メニューの変更は、LINEでトレーナーに伝えてください。朝のメッセージの時刻は、スプレッドシートのメニュー「筋メシ」から変えられます。</div>
+      </div>
+    </section>`;
+}
+
+function wireTrainerSettings(el) {
+  const $ = id => el.querySelector(id);
+  const gym = $('#tr-gym');
+  if (gym) gym.addEventListener('change', () => { trainerCfg().gym = gym.value; saveState(); });
+  const linkBtn = $('#tr-link');
+  if (linkBtn) linkBtn.addEventListener('click', async () => {
+    const out = $('#tr-out');
+    out.style.display = 'block';
+    const parsed = parseConnectCode($('#tr-code').value);
+    if (!parsed) { out.textContent = '❌ 接続コードを読めませんでした。KM1. で始まるコードを、最後までコピーして貼ってください。'; return; }
+    const cfg = trainerCfg();
+    cfg.url = parsed.url; cfg.token = parsed.token;
+    linkBtn.disabled = true;
+    out.textContent = 'つないでいます…';
+    const ok = await trainerSync();
+    if (!ok) {
+      cfg.url = ''; cfg.token = ''; // つながらなかったコードは残さない
+      out.textContent = `❌ ${Sync.lastErr || 'つながりませんでした'}`;
+      Sync.lastErr = '';
+      linkBtn.disabled = false;
+      return;
+    }
+    saveState();
+    toast('LINEトレーナーとつながりました 🎉');
+    renderSettings(el);
+  });
+  const syncBtn = $('#tr-sync');
+  if (syncBtn) syncBtn.addEventListener('click', async () => {
+    syncBtn.disabled = true; syncBtn.textContent = '同期中…';
+    await trainerSync({ manual: true });
+    if (App.tab === 'settings') renderSettings(el);
+  });
+  const un = $('#tr-unlink');
+  if (un) un.addEventListener('click', async () => {
+    if (!await confirmDlg('LINEトレーナーとの接続を解除しますか？ これまでに届いた食事・体重の表示は消えます（スプレッドシートには残ります）。', '解除する')) return;
+    const gymKeep = trainerCfg().gym;
+    state.settings.trainer = { url: '', token: '', gym: gymKeep };
+    state.remote = { meals: {}, weights: [], plans: {}, syncedAt: 0, fullPushed: false, lineLinked: false };
+    Sync.lastErr = '';
+    saveState();
+    renderSettings(el);
+    toast('接続を解除しました');
   });
 }
 

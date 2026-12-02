@@ -6,23 +6,13 @@ const PORT = 4326;
 const server = await H.startServer(PORT);
 const URL = `http://localhost:${PORT}/index.html`;
 const { check, finish } = H.makeChecker();
-const food = H.ensureFoodJpg();
 const { freshPage, close } = await H.launch();
 
-/* 写真を撮って、裏の解析が終わる（pendingが消える or 解析中が終わる）まで待つ */
-async function snapAndSettle(page, timeout = 90000) {
-  await page.click('.tabbar button[data-tab="meals"]');
-  await page.click('#m-photo');
-  await page.setInputFiles('#photo-input', food);
-  await page.waitForFunction(() => {
-    const d = new Date(); const p = x => String(x).padStart(2, '0');
-    const k = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-    const m = (JSON.parse(localStorage.getItem('kinmeshi_v1')).meals[k] || [])[0];
-    return m && !document.querySelector('.meal-wrap.analyzing');
-  }, null, { timeout });
-  const st = await H.readState(page);
-  return (st.meals[H.dayKey()] || [])[0];
-}
+/* Gemini を呼ぶ機能（筋トレ画面のAIメニュー作成と同じ呼び出し）を1回動かす */
+const MENU = { title: 'T', rationale: 'R', items: [{ exId: 'px01', sets: [{ w: 60, r: 10 }] }], advice: 'A' };
+const runMenu = (page) => page.evaluate(async () => {
+  try { return { ok: true, menu: await aiWorkoutMenu('テスト') }; } catch (e) { return { ok: false, msg: e.message, status: e.status || null }; }
+});
 
 /* ========== 1. 503が続いても自動リトライで成功 ========== */
 {
@@ -30,15 +20,15 @@ async function snapAndSettle(page, timeout = 90000) {
   const calls = [];
   await page.route(H.GEN, async route => {
     calls.push(route.request().url());
-    await route.fulfill(calls.length < 3 ? H.aiErr(503, 'The model is overloaded.') : H.aiOk(JSON.stringify(H.MEAL)));
+    await route.fulfill(calls.length < 3 ? H.aiErr(503, 'The model is overloaded.') : H.aiOk(JSON.stringify(MENU)));
   });
   await H.seed(page);
   await page.goto(URL, { waitUntil: 'networkidle' });
   const t0 = Date.now();
-  const m = await snapAndSettle(page);
+  const r = await runMenu(page);
   const took = Date.now() - t0;
   check(calls.length === 3, `503が2回続いても自動リトライして成功（通信${calls.length}回）`);
-  check(m && m.name === '鶏胸肉と玄米' && m.kcal === 680 && !m.pending, 'リトライ後に数値が入る');
+  check(r.ok && r.menu.title === 'T' && r.menu.items[0].exId === 'px01', 'リトライ後に結果が返る');
   check(took < 15000, `全体の時間が現実的（${(took / 1000).toFixed(1)}秒）`);
   check(calls.every(u => u.includes('gemini-3.5-flash:')), '混雑リトライ中は同じモデルを使う');
 }
@@ -50,29 +40,27 @@ async function snapAndSettle(page, timeout = 90000) {
   await page.route(H.GEN, async route => {
     const mdl = (route.request().url().match(/models\/([^:]+):/) || [])[1];
     used.push(mdl);
-    await route.fulfill(mdl === 'gemini-9.9-dead' ? H.aiErr(404, 'model not found') : H.aiOk(JSON.stringify(H.MEAL)));
+    await route.fulfill(mdl === 'gemini-9.9-dead' ? H.aiErr(404, 'model not found') : H.aiOk(JSON.stringify(MENU)));
   });
   await H.seed(page, { settings: { model: 'gemini-9.9-dead' } });
   await page.goto(URL, { waitUntil: 'networkidle' });
-  const m = await snapAndSettle(page);
+  const r = await runMenu(page);
   check(used[0] === 'gemini-9.9-dead' && used[1] && used[1] !== 'gemini-9.9-dead', `404なら次のモデルへ（${used[0]} → ${used[1]}）`);
-  check(m && m.kcal === 680, '乗り換え後に解析できる');
+  check(r.ok && r.menu.title === 'T', '乗り換え後に結果が返る');
   const st = await H.readState(page);
   check(st.settings.model === used[1], `通ったモデルを記憶（${st.settings.model}）`);
 }
 
-/* ========== 3. キーが不正（400）ならリトライせず即通知・写真は残る ========== */
+/* ========== 3. キーが不正（400）ならリトライせず、理由が分かる ========== */
 {
   const page = await freshPage();
   let n = 0;
   await page.route(H.GEN, async route => { n++; await route.fulfill(H.aiErr(400, 'API key not valid. Please pass a valid API key.')); });
   await H.seed(page);
   await page.goto(URL, { waitUntil: 'networkidle' });
-  const m = await snapAndSettle(page, 20000);
+  const r = await runMenu(page);
   check(n === 1, `キー不正ならリトライしない（通信${n}回）`);
-  check(m && m.pending && !!m.photo, '失敗しても写真つきの記録は残る');
-  const toast = await page.textContent('#toast');
-  check(/APIキー/.test(toast), `キーの問題だと分かる通知（${toast.slice(0, 40)}）`);
+  check(!r.ok && /APIキー/.test(r.msg), `キーの問題だと分かるメッセージ（${String(r.msg).slice(0, 40)}）`);
 }
 
 /* ========== 4. thinkingLevel非対応のモデルでも自動で下げて通る ========== */
@@ -85,19 +73,17 @@ async function snapAndSettle(page, timeout = 90000) {
     levels.push(lv || null);
     // このモデルは thinkingLevel を一切受け付けない想定
     if (lv) return route.fulfill(H.aiErr(400, `Invalid value at 'generation_config.thinking_config.thinking_level': "${lv}" is not supported for this model.`));
-    await route.fulfill(H.aiOk(JSON.stringify(H.MEAL)));
+    await route.fulfill(H.aiOk(JSON.stringify(MENU)));
   });
   await H.seed(page);
   await page.goto(URL, { waitUntil: 'networkidle' });
-  const m = await snapAndSettle(page);
+  const r = await runMenu(page);
   check(levels[0] === 'low' && levels[levels.length - 1] === null, `弾かれたら指定なしまで下げる（${levels.map(x => x || 'なし').join(' → ')}）`);
-  check(m && m.kcal === 680, 'thinking非対応でも解析できる');
+  check(r.ok && r.menu.title === 'T', 'thinking非対応でも結果が返る');
   // 2回目は最初から通る設定で送る（同じ400を繰り返さない）
   levels.length = 0;
-  await page.click('#m-photo');
-  await page.setInputFiles('#photo-input', food);
-  await page.waitForFunction(() => document.querySelectorAll('.meal-card').length === 2 && !document.querySelector('.meal-wrap.analyzing'), null, { timeout: 20000 });
-  check(levels.length === 1 && levels[0] === null, `弾かれた設定は覚えて次から送らない（${levels.length}回）`);
+  const r2 = await runMenu(page);
+  check(r2.ok && levels.length === 1 && levels[0] === null, `弾かれた設定は覚えて次から送らない（${levels.length}回）`);
 }
 
 /* ========== 5. 設定の接続テストが実際に生成まで試して自動修復 ========== */

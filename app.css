@@ -682,3 +682,33 @@ select.input { appearance: none; }
   box-shadow: 0 6px 24px rgba(0,0,0,.55);
   max-width: 92vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* ---------- LINEトレーナー連携（v3.0.0） ---------- */
+.trainer-card { border-color: var(--accent); }
+.trainer-card.rest { border-color: var(--border); }
+.tr-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tr-title { font-size: 17px; font-weight: 800; margin-right: 2px; }
+.chip.ok { border-color: var(--good); color: #7fe07f; }
+.tr-noart { width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 20px; }
+.tr-applied { margin-top: 10px; font-size: 13px; font-weight: 700; color: #7fe07f; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.trainer-card .hint { margin-top: 8px; }
+.tr-status { font-size: 14px; font-weight: 700; line-height: 1.7; }
+.tr-status .muted { font-size: 12px; font-weight: 400; }
+.sync-line { text-align: center; font-size: 11px; color: var(--muted); margin: 14px 0 4px; }
+
+.line-note { font-size: 12px; color: var(--ink2); background: var(--surface-2); border-radius: 12px; padding: 10px 12px; margin: 12px 0; line-height: 1.7; }
+.link-btn { appearance: none; background: none; border: none; padding: 0; color: var(--c-p); font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
+
+.md-name { font-size: 17px; font-weight: 800; overflow-wrap: anywhere; }
+.md-meta { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+.md-nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+.md-nums div { background: var(--surface-2); border-radius: 10px; padding: 8px 4px; text-align: center; }
+.md-nums b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+.md-nums span { font-size: 10px; color: var(--muted); }
+
+.wt-row { display: flex; align-items: flex-end; gap: 14px; margin-bottom: 6px; }
+.wt-now b { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.wt-now span { font-size: 13px; color: var(--muted); margin-left: 3px; }
+.wt-side { font-size: 12px; padding-bottom: 6px; }
+.wt-diff b { font-variant-numeric: tabular-nums; }
+textarea.input { resize: vertical; font-size: 13px; line-height: 1.5; word-break: break-all; }

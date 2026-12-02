@@ -122,7 +122,7 @@ function calDetailHtml(dstr) {
         <div class="empty-note small">この日の記録はありません</div>
         <div class="btn-row">
           <button class="btn ghost small" id="cal-open-workout">筋トレを記録</button>
-          <button class="btn ghost small" id="cal-open-meals">食事を記録</button>
+          <button class="btn ghost small" id="cal-open-meals">食事を見る</button>
         </div>` : ''}
     </section>`;
 }
@@ -136,14 +136,14 @@ function wireCalDetail(el) {
 
 /* ---------- 体組成の推移 ---------- */
 function inbodyTrendHtml() {
-  const recs = [...state.inbody].filter(r => r.date).sort((a, b) => a.date.localeCompare(b.date)).slice(-20);
+  const recs = bodyRecords().slice(-30); // InBodyの測定 ＋ LINEで送った体重
   const mk = (key, label, unit) => {
     const pts = recs.filter(r => r[key] != null).map(r => ({ v: num(r[key]), label: fmtDateJa(r.date) }));
     if (pts.length < 2) return '';
     return `<div class="trend-label">${label}</div>${lineChart({ points: pts, unit })}`;
   };
   const charts = mk('weight', '体重', 'kg') + mk('bf', '体脂肪率', '%') + mk('muscle', '骨格筋量', 'kg');
-  return charts || '<div class="empty-note small">InBodyを2回以上取り込むと推移グラフが表示されます（設定タブ→InBody連携）</div>';
+  return charts || '<div class="empty-note small">体重を2回以上記録すると推移グラフが表示されます（LINEでトレーナーに「64.8」のように送るだけ）</div>';
 }
 
 /* ---------- 進捗写真 ---------- */

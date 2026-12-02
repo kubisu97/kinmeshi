@@ -138,7 +138,7 @@ function mealSuggestions(date) {
 
   if (meals.length === 0) {
     if (isToday && hour >= 12) {
-      out.push({ icon: '📷', title: '今日はまだ食事の記録がありません', body: '写真を撮るだけでAIがカロリーとPFCを推定します。まずは1食から。', action: { type: 'addMealPhoto' } });
+      out.push({ icon: '💬', title: '今日はまだ食事の記録がありません', body: '食べたものをLINEでトレーナーに送ると記録されます。写真でも文章でもOK。' });
     }
     return out;
   }

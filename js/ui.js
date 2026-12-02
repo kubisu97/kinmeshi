@@ -191,7 +191,6 @@ function wireSuggestionCards(el) {
     c.addEventListener('click', () => {
       const a = c.dataset.sugAction;
       if (a === 'goWorkout') switchTab('workout');
-      if (a === 'addMealPhoto') { switchTab('meals'); setTimeout(openMealPhoto, 250); }
     });
   });
 }

@@ -7,12 +7,11 @@ const App = {
   mDate: null,
   calMonth: null,
   calSel: null,
-  photoTarget: 'meal',
+  photoTarget: null,
 };
 
 function switchTab(tab) {
   App.tab = tab;
-  if (typeof resetMealSearch === 'function') resetMealSearch(); // タブを移ったら食事の検索語は消す
   document.querySelectorAll('.tabbar button').forEach(b => {
     b.classList.toggle('active', b.dataset.tab === tab);
   });
@@ -41,16 +40,15 @@ function init() {
     b.addEventListener('click', () => switchTab(b.dataset.tab));
   });
 
-  // 写真入力（食事 / InBody）
+  // 写真入力（InBodyの読み取り / 進捗写真）
   document.getElementById('photo-input').addEventListener('change', e => {
     const f = e.target.files && e.target.files[0];
     e.target.value = '';
-    const target = App.photoTarget || 'meal';
-    App.photoTarget = 'meal';
+    const target = App.photoTarget;
+    App.photoTarget = null;
     if (!f) return;
     if (target === 'inbody') handleInBodyPhoto(f);
     else if (target === 'progress') handleProgressPhoto(f);
-    else handlePhotoFile(f);
   });
 
   // InBody CSV読み込み
@@ -111,8 +109,8 @@ function init() {
   initRestTimer();
   switchTab('home');
 
-  // 撮ったあとアプリを閉じても、次に開いたときに解析の続きをする
-  setTimeout(() => { if (typeof resumePendingAnalyses === 'function') resumePendingAnalyses(); }, 1200);
+  // LINEトレーナーとつないでいれば、起動時に同期する
+  initSync();
 }
 
 /* 新バージョン通知バナー */
