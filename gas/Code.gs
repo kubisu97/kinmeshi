@@ -2,9 +2,10 @@
  * 筋メシ トレーナー（Google Apps Script）
  *
  * スプレッドシートに紐づけて使う。
- * - LINE（Messaging API）から届いたメッセージ・写真を Claude に渡し、食事・体重・メニューの調整を記録する
+ * - LINE（Messaging API）から届いたメッセージ・写真を AI（Gemini か Claude）に渡し、食事・体重・メニューの調整を記録する
  * - 毎朝、今日のメニューを作って LINE に送る
  * - アプリ（筋メシ）と筋トレ記録・食事・体重・メニューを同期する
+ * - AI が混んでいて返事を作れないときも、送った内容は保留して後で必ず処理する（5分おきにやり直す）
  *
  * 秘密の値（APIキーなど）はコードに書かず、スクリプト プロパティに入れる（メニュー「筋メシ → 初期設定」）。
  */
@@ -12,16 +13,30 @@
 const TZ = 'Asia/Tokyo';
 const CLAUDE_URL = 'https://api.anthropic.com/v1/messages';
 const CLAUDE_VERSION = '2026-10-21';
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const LINE_API = 'https://api.line.me/v2/bot';
 const LINE_DATA_API = 'https://api-data.line.me/v2/bot';
 
 const DEFAULTS = {
-  MODEL_PLAN: 'claude-opus-5-5',   // 朝のメニュー・組み直し（質を優先）
-  MODEL_CHAT: 'claude-haiku-5-5',  // ふだんのやりとり・食事の見積もり（安さを優先）
+  AI_PROVIDER: 'gemini',           // gemini（無料枠）か claude。もう片方のキーも入っていれば、混雑時の予備に使う
+  MODEL_PLAN: 'claude-opus-5-5',   // Claude: 朝のメニュー・組み直し（質を優先）
+  MODEL_CHAT: 'claude-haiku-5-5',  // Claude: ふだんのやりとり・食事の見積もり（安さを優先）
   EFFORT_PLAN: 'medium',
   EFFORT_CHAT: 'medium',
+  MODEL_GEMINI: '',                // Gemini のモデル（カンマ区切りで優先順）。空なら GEMINI_MODELS
   MORNING_HOUR: '7',
 };
+
+/* Gemini のモデル（アプリの js/gemini.js と同じ候補。上から試し、混雑・存在しないなら次へ） */
+const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.1-flash-lite'];
+const GEMINI_MAX_MODELS = 3;      // 1回の呼び出しで乗り換えるモデル数の上限
+const GEMINI_TRIES = 2;           // 同じモデルで混雑時に試す回数
+
+/* 待ち時間の上限（ミリ秒）。LINE で話しかけたときは早めに見切って「受け取った」と返す */
+const BUDGET_CHAT = 45000;        // LINE の返事（考え中の表示は60秒）
+const BUDGET_REPLAN = 60000;      // 返事に続けてのメニュー組み直し
+const BUDGET_JOB = 240000;        // トリガーでの処理（Apps Script の上限は6分）
+const PENDING_GIVEUP_MS = 3 * 3600 * 1000; // これより古い保留はあきらめて、送り直しを頼む
 
 /* 拒否されたときにサーバー側で別モデルへ切り替える指定（fallbacks）が使えるモデル */
 const FALLBACK_MODELS = ['claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-fable-5-1'];
@@ -34,6 +49,7 @@ const SHEETS = {
   chat: ['ts', 'role', 'text'],
   memory: ['id', 'text', 'createdAt'],
   kv: ['key', 'json', 'updatedAt'],
+  pending: ['id', 'at', 'atMs', 'kind', 'text', 'msgId', 'tries', 'lastError'],
   log: ['ts', 'where', 'message'],
 };
 
@@ -323,22 +339,47 @@ function handleLineEvent_(ev) {
     const t = String(m.text || '').trim();
     if (/^(接続コード|連携コード)$/.test(t)) { lineSend_(ev.replyToken, uid, connectMessages_()); return; }
     if (/^(ヘルプ|使い方)$/.test(t)) { lineSend_(ev.replyToken, uid, [textMsg_(helpText_())]); return; }
-    lineLoading_(uid);
-    lineSend_(ev.replyToken, uid, withLock_(function () { return chatTurn_({ text: t }); }));
+    converse_(ev.replyToken, uid, { kind: 'text', text: t });
     return;
   }
   if (m.type === 'image') {
-    lineLoading_(uid);
-    const img = lineImage_(m.id);
-    lineSend_(ev.replyToken, uid, withLock_(function () { return chatTurn_({ text: '', image: img }); }));
+    converse_(ev.replyToken, uid, { kind: 'image', msgId: m.id });
     return;
   }
   lineSend_(ev.replyToken, uid, [textMsg_('いまは文章と写真だけ受け取れるよ。食事は写真でも「ビール2杯と唐揚げ」みたいな文章でもOK！')]);
 }
 
+/* 文章・写真を受けて返事をする。AI が混んでいたら保留して「受け取った」とだけ返し、後で処理する */
+function converse_(replyToken, uid, job) {
+  lineLoading_(uid);
+  job.at = stamp_();
+  job.atMs = now_().getTime();
+  if (pendingAll_().length) {
+    // 先に保留があるなら、順番を守るため後ろに並べてまとめて処理する
+    enqueue_(job, '');
+    flushPending_(replyToken, uid, BUDGET_CHAT);
+    return;
+  }
+  let msgs;
+  try {
+    msgs = runJob_(job, BUDGET_CHAT);
+  } catch (err) {
+    if (isBusy_(err)) {
+      enqueue_(job, err.message);
+      lineSend_(replyToken, uid, [ackMsg_(job)]);
+      return;
+    }
+    logErr_('chat', err);
+    lineSend_(replyToken, uid, [textMsg_(errorReply_(err))]);
+    return;
+  }
+  lineSend_(replyToken, uid, msgs);
+}
+
+/* ほかの処理（トリガーでのやり直しなど）が動いていたら待ちすぎず、混雑として扱う */
 function withLock_(fn) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(50000);
+  if (!lock.tryLock(20000)) throw aiErr_('LOCKED', 'busy');
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
@@ -381,7 +422,9 @@ function lineImage_(messageId) {
     headers: { Authorization: 'Bearer ' + prop_('LINE_TOKEN') },
     muteHttpExceptions: true,
   });
-  if (res.getResponseCode() !== 200) throw new Error('LINE content ' + res.getResponseCode());
+  const code = res.getResponseCode();
+  if (code === 404 || code === 410) throw new Error('IMAGE_GONE'); // 期限切れなどでもう取れない
+  if (code !== 200) throw aiErr_('LINE content ' + code, code === 429 || code >= 500 ? 'busy' : 'bad');
   const blob = res.getBlob();
   const bytes = blob.getBytes();
   if (bytes.length > 3700000) throw new Error('IMAGE_TOO_LARGE');
@@ -418,12 +461,186 @@ function welcomeMessages_() {
   return msgs.concat(connectCode_() ? connectMessages_() : []);
 }
 
-/* ================= Claude ================= */
+/* ================= AI（Gemini / Claude） ================= */
+
+/* kind: busy（混雑・時間切れ。待てば通る）/ nokey / auth / refusal / bad（送り直しても同じ） */
+function aiErr_(message, kind) {
+  const e = new Error(message);
+  e.kind = kind;
+  return e;
+}
+function isBusy_(err) { return !!err && err.kind === 'busy'; }
+
+/* 使う順番。AI_PROVIDER を先頭に、もう片方もキーがあれば予備として後ろに */
+function providers_() {
+  const all = {
+    gemini: { name: 'gemini', key: 'GEMINI_API_KEY', call: gemini_ },
+    claude: { name: 'claude', key: 'CLAUDE_API_KEY', call: claudeFor_ },
+  };
+  const first = prop_('AI_PROVIDER') === 'claude' ? 'claude' : 'gemini';
+  const order = first === 'claude' ? ['claude', 'gemini'] : ['gemini', 'claude'];
+  return order.map(function (n) { return all[n]; }).filter(function (p) { return !!prop_(p.key); });
+}
+
+/* JSON を返させる共通の入口。
+   opt: { role: 'chat'|'plan', system, text, image: {mediaType, data}?, schema, maxTokens, budgetMs } */
+function ai_(opt) {
+  const chain = providers_();
+  if (!chain.length) throw aiErr_('NO_API_KEY', 'nokey');
+  const deadline = Date.now() + (opt.budgetMs || BUDGET_JOB);
+  const errs = [];
+  for (let i = 0; i < chain.length; i++) {
+    if (i > 0 && Date.now() > deadline) break;
+    try {
+      return chain[i].call(opt, deadline);
+    } catch (err) {
+      errs.push(err);
+      if (err.kind === 'bad') throw err; // 依頼の中身の問題は、別の AI に回しても直らない
+      logErr_('ai:' + chain[i].name, err);
+    }
+  }
+  // 混雑が1つでもあれば「待てば通る」として扱う（保留して後でやり直す）
+  const busy = errs.filter(isBusy_)[0];
+  if (busy) throw busy;
+  if (!errs.length) throw aiErr_('AI: 時間切れ', 'busy');
+  throw errs[0];
+}
+
+/* 返ってきた JSON の足りない項目を型に合わせて埋める（Gemini は形の指定を守りきらないことがある） */
+function fitSchema_(v, schema) {
+  if (!schema) return v;
+  if (schema.type === 'object') {
+    const o = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    const out = {};
+    Object.keys(schema.properties || {}).forEach(function (k) { out[k] = fitSchema_(o[k], schema.properties[k]); });
+    return out;
+  }
+  if (schema.type === 'array') return Array.isArray(v) ? v.map(function (x) { return fitSchema_(x, schema.items); }) : [];
+  if (schema.type === 'string') return v == null ? '' : String(v);
+  if (schema.type === 'number' || schema.type === 'integer') return num_(v);
+  if (schema.type === 'boolean') return v === true || v === 'true';
+  return v;
+}
+
+function parseJsonText_(text) {
+  const s = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  try { return JSON.parse(s); } catch (e) { throw aiErr_('AI の返事が JSON でなかった: ' + s.slice(0, 200), 'busy'); }
+}
+
+/* ---------- Gemini ---------- */
+
+function geminiModels_() {
+  const custom = String(prop_('MODEL_GEMINI') || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  const base = custom.length ? custom : GEMINI_MODELS;
+  const last = prop_('GEMINI_LAST'); // 前回通ったモデルを先頭に
+  const list = last && base.indexOf(last) >= 0 ? [last].concat(base.filter(function (m) { return m !== last; })) : base.slice();
+  return list.slice(0, GEMINI_MAX_MODELS);
+}
+
+function gemini_(opt, deadline) {
+  const key = prop_('GEMINI_API_KEY');
+  if (!key) throw aiErr_('NO_API_KEY', 'nokey');
+  const parts = [];
+  if (opt.image) parts.push({ inlineData: { mimeType: opt.image.mediaType, data: opt.image.data } });
+  parts.push({ text: opt.text });
+  const models = geminiModels_();
+  const errs = [];
+  for (let i = 0; i < models.length; i++) {
+    if (i > 0 && Date.now() > deadline) break;
+    try {
+      const out = geminiModel_(models[i], key, opt, parts, deadline);
+      if (prop_('GEMINI_LAST') !== models[i]) setProp_('GEMINI_LAST', models[i]);
+      return out;
+    } catch (err) {
+      errs.push(err);
+      if (!err.nextModel) throw err;
+    }
+  }
+  // 1つでも混雑なら待てば通る。全部「モデルが無い」「権限が無い」なら、待っても直らない
+  const busy = errs.filter(isBusy_)[0];
+  if (busy || !errs.length) throw busy || aiErr_('Gemini: 時間切れ', 'busy');
+  throw errs[errs.length - 1];
+}
+
+/* 1モデルぶん。混雑なら少し待って送り直す。形の指定・thinkingLevel を断られたら外して送り直す */
+function geminiModel_(model, key, opt, parts, deadline) {
+  const think = opt.role === 'plan' ? 'medium' : 'low';
+  let level = think;
+  let useSchema = true;
+  let busyTries = 0;
+  for (let guard = 0; guard < 8; guard++) {
+    const cfg = { responseMimeType: 'application/json', maxOutputTokens: opt.maxTokens || 16000 };
+    if (useSchema) cfg.responseJsonSchema = opt.schema;
+    if (level) cfg.thinkingConfig = { thinkingLevel: level };
+    const system = useSchema ? opt.system
+      : opt.system + '\n\n次の JSON Schema に合う JSON だけを返してください（説明文やコードブロックは付けない）:\n' + JSON.stringify(opt.schema);
+    const body = { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: parts }], generationConfig: cfg };
+    let res;
+    try {
+      res = UrlFetchApp.fetch(GEMINI_BASE + '/models/' + encodeURIComponent(model) + ':generateContent', {
+        method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
+        payload: JSON.stringify(body), muteHttpExceptions: true,
+      });
+    } catch (err) { // 通信そのものの失敗
+      const e = aiErr_('Gemini ' + model + ': ' + err.message, 'busy');
+      e.nextModel = true;
+      if (++busyTries >= GEMINI_TRIES || Date.now() > deadline) throw e;
+      Utilities.sleep(1500);
+      continue;
+    }
+    const code = res.getResponseCode();
+    let data = null;
+    try { data = JSON.parse(res.getContentText()); } catch (e) { data = null; }
+    if (code === 200 && data) return geminiResult_(data, model, opt.schema);
+
+    const emsg = data && data.error ? String(data.error.message || '') : String(res.getContentText()).slice(0, 300);
+    const label = 'Gemini ' + model + ' ' + code + ': ' + emsg;
+    if (code === 400 && /api key/i.test(emsg)) throw aiErr_(label, 'auth');
+    if (code === 400 && level && /thinking/i.test(emsg)) { level = level === 'medium' ? 'low' : ''; continue; }
+    if (code === 400 && useSchema && /schema/i.test(emsg)) { useSchema = false; continue; }
+    if (code === 429 || code >= 500) {
+      const e = aiErr_(label, 'busy');
+      e.nextModel = true; // 無料枠の上限はモデルごとなので、別のモデルなら通ることがある
+      if (++busyTries >= GEMINI_TRIES || Date.now() > deadline) throw e;
+      Utilities.sleep(1500 * busyTries);
+      continue;
+    }
+    if (code === 401 || code === 403 || code === 404) { const e = aiErr_(label, code === 404 ? 'nomodel' : 'auth'); e.nextModel = true; throw e; }
+    throw aiErr_(label, 'bad');
+  }
+  throw aiErr_('Gemini ' + model + ': 送り直しが多すぎる', 'busy');
+}
+
+function geminiResult_(data, model, schema) {
+  if (data.promptFeedback && data.promptFeedback.blockReason) throw aiErr_('Gemini blocked: ' + data.promptFeedback.blockReason, 'refusal');
+  const cand = data.candidates && data.candidates[0];
+  const reason = cand ? String(cand.finishReason || '') : '';
+  if (/SAFETY|PROHIBITED|BLOCKLIST|SPII|RECITATION/.test(reason)) throw aiErr_('Gemini refused: ' + reason, 'refusal');
+  const parts = cand && cand.content && cand.content.parts;
+  const text = Array.isArray(parts) ? parts.filter(function (p) { return !p.thought; }).map(function (p) { return p.text || ''; }).join('') : '';
+  if (!text) { const e = aiErr_('Gemini ' + model + ': 空の返事（' + reason + '）', 'busy'); e.nextModel = true; throw e; }
+  let obj;
+  try { obj = parseJsonText_(text); } catch (err) { err.nextModel = true; throw err; }
+  return fitSchema_(obj, schema);
+}
+
+/* ---------- Claude ---------- */
+
+function claudeFor_(opt, deadline) {
+  const plan = opt.role === 'plan';
+  const content = opt.image
+    ? [{ type: 'image', source: { type: 'base64', media_type: opt.image.mediaType, data: opt.image.data } }, { type: 'text', text: opt.text }]
+    : opt.text;
+  return claude_({
+    model: prop_(plan ? 'MODEL_PLAN' : 'MODEL_CHAT'), effort: prop_(plan ? 'EFFORT_PLAN' : 'EFFORT_CHAT'),
+    system: opt.system, content: content, schema: opt.schema, maxTokens: opt.maxTokens, deadline: deadline,
+  });
+}
 
 /* JSON だけを返させる呼び出し。content は文字列か content ブロックの配列 */
 function claude_(opt) {
   const key = prop_('CLAUDE_API_KEY');
-  if (!key) throw new Error('NO_API_KEY');
+  if (!key) throw aiErr_('NO_API_KEY', 'nokey');
   const body = {
     model: opt.model,
     max_tokens: opt.maxTokens || 16000,
@@ -435,6 +652,7 @@ function claude_(opt) {
   let useFallback = FALLBACK_MODELS.indexOf(opt.model) >= 0;
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0 && opt.deadline && Date.now() > opt.deadline) break;
     const reqBody = Object.assign({}, body);
     const reqHeaders = Object.assign({}, headers);
     if (useFallback) { reqBody.fallbacks = 'default'; reqHeaders['anthropic-beta'] = 'server-side-fallback-2026-07-01'; }
@@ -445,7 +663,7 @@ function claude_(opt) {
         payload: JSON.stringify(reqBody), muteHttpExceptions: true,
       });
     } catch (err) { // 通信そのものの失敗（タイムアウトなど）
-      lastErr = err;
+      lastErr = aiErr_('Claude: ' + err.message, 'busy');
       Utilities.sleep(1500 * (attempt + 1));
       continue;
     }
@@ -454,19 +672,20 @@ function claude_(opt) {
     let data = null;
     try { data = JSON.parse(raw); } catch (e) { data = null; }
     if (code === 200 && data) {
-      if (data.stop_reason === 'refusal') throw new Error('REFUSAL');
-      if (data.stop_reason === 'max_tokens') throw new Error('MAX_TOKENS');
+      if (data.stop_reason === 'refusal') throw aiErr_('REFUSAL', 'refusal');
+      if (data.stop_reason === 'max_tokens') throw aiErr_('MAX_TOKENS', 'bad');
       const text = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
-      return JSON.parse(text);
+      return parseJsonText_(text);
     }
     const etype = data && data.error ? data.error.type : '';
     const emsg = data && data.error ? data.error.message : raw.slice(0, 300);
-    lastErr = new Error('Claude ' + code + ' ' + etype + ': ' + emsg);
-    if (code === 400 && useFallback && /fallback/i.test(emsg)) { useFallback = false; continue; } // 併用できない組み合わせなら外して送り直す
-    if (code === 429 || code >= 500) { Utilities.sleep(2000 * (attempt + 1)); continue; }
-    throw lastErr; // 400・401・403 などは送り直しても変わらない
+    const label = 'Claude ' + code + ' ' + etype + ': ' + emsg;
+    if (code === 400 && useFallback && /fallback/i.test(emsg)) { useFallback = false; lastErr = aiErr_(label, 'bad'); continue; } // 併用できない組み合わせなら外して送り直す
+    if (code === 429 || code >= 500) { lastErr = aiErr_(label, 'busy'); Utilities.sleep(2000 * (attempt + 1)); continue; }
+    // 401・403 はキーや残高の問題（Gemini があればそちらに回す）。ほかの 400 は依頼の中身の問題
+    throw aiErr_(label, code === 401 || code === 403 || /billing|credit/i.test(emsg) ? 'auth' : 'bad');
   }
-  throw lastErr || new Error('Claude: failed');
+  throw lastErr || aiErr_('Claude: failed', 'busy');
 }
 
 /* ---------- スキーマ ---------- */
@@ -731,29 +950,28 @@ function chatAppend_(role, text) {
 
 /* ================= チャット1往復 ================= */
 
+/* 届いてから2分以上たって処理しているか（保留からのやり直し） */
+function isLate_(job) {
+  return !!(job && job.at && num_(job.atMs) > 0 && now_().getTime() - num_(job.atMs) >= 120000);
+}
+
+/* input: { text, image?, at?, atMs?（届いた日時。後からやり直すとき）, budgetMs? }
+   AI が使えなければ例外を投げる（呼び出し側が保留するか、理由を返す） */
 function chatTurn_(input) {
   const ctx = contextBlocks_(null);
   const said = input.image ? (input.text || '（写真を1枚送信）') : input.text;
+  const late = isLate_(input) ? String(input.at) : '';
   const userText = [
     ctx.text,
     '', '## 直近のやりとり', chatLog_(12) || '（なし）',
-    '', '## いま届いたメッセージ', said,
+    '', '## いま届いたメッセージ' + (late ? '（' + dateJa_(late.slice(0, 10)) + ' ' + late.slice(11, 16) + ' に届いたもの。混雑で処理が遅れた。日時の指定がなければこの日時で記録する）' : ''), said,
   ].join('\n');
-  const content = input.image
-    ? [{ type: 'image', source: { type: 'base64', media_type: input.image.mediaType, data: input.image.data } }, { type: 'text', text: userText }]
-    : userText;
 
-  let out;
-  try {
-    out = claude_({ model: prop_('MODEL_CHAT'), effort: prop_('EFFORT_CHAT'), system: PERSONA + '\n\n' + CHAT_RULES, content: content, schema: CHAT_SCHEMA, maxTokens: 8000 });
-  } catch (err) {
-    logErr_('chat', err);
-    return [textMsg_(errorReply_(err))];
-  }
+  const out = ai_({ role: 'chat', system: PERSONA + '\n\n' + CHAT_RULES, text: userText, image: input.image, schema: CHAT_SCHEMA, maxTokens: 8000, budgetMs: input.budgetMs });
 
   chatAppend_('user', said);
-  const today = ctx.today;
-  const now = nowTime_();
+  const today = late ? late.slice(0, 10) : ctx.today;
+  const now = late ? late.slice(11, 16) : nowTime_();
 
   // 食事の取り消し → 追加
   const removeIds = (out.meals_remove || []).map(String);
@@ -810,17 +1028,22 @@ function chatTurn_(input) {
   // メニューの作り直し
   const request = String(out.replan_request || '').trim();
   if (request) {
-    const date = isDate_(out.replan_date) && out.replan_date >= today ? out.replan_date : today;
+    const date = isDate_(out.replan_date) && out.replan_date >= ctx.today ? out.replan_date : ctx.today;
     try {
-      const plan = makePlan_(date, request, 'chat');
-      const text = planText_(plan);
-      messages.push(textMsg_(text, date === today ? ['これでOK', 'もう少し軽めに', '今日は休む'] : null));
-      logText += '\n' + text;
+      messages.push(replanMessage_(date, request, BUDGET_REPLAN));
+      logText += '\n' + messages[messages.length - 1].text;
     } catch (err) {
       logErr_('replan', err);
-      messages.push(textMsg_('ごめん、メニューの組み直しに失敗した🙏 もう一度送ってみて。'));
+      if (isBusy_(err)) {
+        // 返事と記録は済んでいるので、組み直しだけを保留して後で送る
+        enqueue_({ kind: 'replan', text: JSON.stringify({ date: date, request: request }), at: stamp_(), atMs: now_().getTime() }, err.message);
+        messages.push(textMsg_('メニューの組み直しは、いまAIが混んでるから少しあとで送るね🙏'));
+      } else {
+        messages.push(textMsg_('ごめん、メニューの組み直しに失敗した🙏 もう一度送ってみて。'));
+      }
     }
-  } else if (out.plan_confirmed && ctx.plans[today] && ctx.plans[today].status !== 'confirmed') {
+  } else if (out.plan_confirmed && ctx.plans[ctx.today] && ctx.plans[ctx.today].status !== 'confirmed') {
+    const today = ctx.today;
     const p = ctx.plans[today];
     p.status = 'confirmed';
     p.updatedAt = stamp_();
@@ -842,11 +1065,123 @@ function dayFooter_(date, profile) {
 
 function errorReply_(err) {
   const m = String(err && err.message);
-  if (m === 'NO_API_KEY') return 'まだ Claude の APIキーが入っていないみたい。スプレッドシートのメニュー「筋メシ → 初期設定」で入れてね。';
+  if (m === 'NO_API_KEY') return 'まだ AI の APIキーが入っていないみたい。スプレッドシートのメニュー「筋メシ → 初期設定」で入れてね。';
   if (m === 'IMAGE_TOO_LARGE') return '写真が大きすぎて読めなかった🙏 もう一度、ふつうの画質で送ってみて。';
-  if (/Claude 401|authentication/.test(m)) return 'APIキーが正しくないみたい。「筋メシ → 初期設定」で入れ直してね。';
+  if (m === 'IMAGE_GONE') return 'ごめん、写真をLINEから取り出せなかった🙏 もう一度送ってくれる？';
   if (/billing|credit/i.test(m)) return 'APIのクレジット残高が足りないみたい。Claude Console で残高を確認してね。';
-  return 'ごめん、いま返事を作れなかった🙏 少し待ってからもう一度送ってみて。';
+  if (err && err.kind === 'auth') return 'APIキーが正しくないみたい。「筋メシ → 初期設定」で入れ直してね。';
+  if (err && err.kind === 'nomodel') return 'AIのモデルが見つからなかった🙏 スプレッドシートの「筋メシ → 接続テスト」を見てみて（スクリプト プロパティ MODEL_GEMINI で別のモデルを指定できるよ）。';
+  return 'ごめん、いま返事を作れなかった🙏 言い方を変えてもう一度送ってみて。';
+}
+
+/* 混雑で保留したときの「受け取った」 */
+function ackMsg_(job) {
+  const what = job.kind === 'image' ? '写真' : '「' + (String(job.text || '').length > 30 ? String(job.text).slice(0, 30) + '…' : job.text) + '」';
+  return textMsg_(what + '、受け取ったよ👍\nいまAIが混んでるから、記録と返事は少しあとで送るね。消えたりはしないので、そのまま待っててOK！');
+}
+
+/* ================= 保留（混雑で処理できなかったもの） ================= */
+
+function pendingAll_() {
+  return rows_('pending').map(function (r) {
+    return {
+      _row: r._row, id: String(r.id), at: String(r.at), atMs: num_(r.atMs), kind: String(r.kind),
+      text: String(r.text == null ? '' : r.text), msgId: String(r.msgId || ''), tries: num_(r.tries),
+    };
+  }).filter(function (p) { return p.id && p.kind; });
+}
+
+function enqueue_(job, why) {
+  append_('pending', {
+    id: 'P' + randomKey_().slice(0, 10), at: job.at || stamp_(), atMs: String(job.atMs || now_().getTime()), kind: job.kind,
+    text: job.text || '', msgId: job.msgId || '', tries: 0, lastError: String(why || '').slice(0, 300),
+  });
+}
+
+function pendingDone_(id) {
+  const hit = pendingAll_().filter(function (p) { return p.id === id; })[0];
+  if (hit) sheet_('pending').deleteRow(hit._row);
+}
+function pendingFailed_(id, why) {
+  const hit = pendingAll_().filter(function (p) { return p.id === id; })[0];
+  if (!hit) return;
+  sheet_('pending').getRange(hit._row, 7, 1, 2).setValues([[hit.tries + 1, String(why || '').slice(0, 300)]]);
+}
+
+/* 1件を処理して、送るメッセージを返す。AI が使えなければ例外 */
+function runJob_(job, budgetMs) {
+  const deadline = Date.now() + budgetMs;
+  const left = function () { return Math.max(5000, deadline - Date.now()); };
+  if (job.kind === 'text') {
+    return withLock_(function () { return chatTurn_({ text: job.text, at: job.at, atMs: job.atMs, budgetMs: left() }); });
+  }
+  if (job.kind === 'image') {
+    const img = lineImage_(job.msgId);
+    return withLock_(function () { return chatTurn_({ text: '', image: img, at: job.at, atMs: job.atMs, budgetMs: left() }); });
+  }
+  if (job.kind === 'replan') {
+    const r = JSON.parse(job.text);
+    if (r.date < today_()) return []; // 過ぎた日のメニューは作らない
+    return withLock_(function () {
+      const msg = replanMessage_(r.date, r.request, left());
+      chatAppend_('assistant', msg.text);
+      return [msg];
+    });
+  }
+  if (job.kind === 'morning') {
+    if (job.text !== today_()) return []; // 前の日の朝の分は捨てる
+    return morningMessages_(left());
+  }
+  return [];
+}
+
+/* 保留を古い順に処理する。混雑が続いていたら、そこで止めて順番を守る。
+   replyToken があれば最初の1通は返信で（いま届いたメッセージへの返事）、残りはプッシュで送る */
+function flushPending_(replyToken, uid, budgetMs) {
+  const deadline = Date.now() + budgetMs;
+  let token = replyToken;
+  const send = function (msgs) {
+    if (!msgs.length) return;
+    lineSend_(token, uid, msgs);
+    token = null;
+  };
+  const list = pendingAll_();
+  let stuck = null;
+  for (let i = 0; i < list.length; i++) {
+    const job = list[i];
+    if (now_().getTime() - job.atMs > PENDING_GIVEUP_MS) {
+      pendingDone_(job.id);
+      send([textMsg_('ごめん、' + job.at.slice(11, 16) + ' に送ってくれた' + (job.kind === 'image' ? '写真' : job.kind === 'text' ? '「' + job.text.slice(0, 30) + '」' : 'メニューの分') + 'は、AIの混雑が続いて処理できなかった🙏 もう一度送ってくれる？')]);
+      continue;
+    }
+    if (Date.now() > deadline) { stuck = job; break; }
+    try {
+      const msgs = runJob_(job, Math.max(10000, deadline - Date.now()));
+      pendingDone_(job.id);
+      if (msgs.length && isLate_(job) && job.kind !== 'morning') {
+        const head = '（' + job.at.slice(11, 16) + ' に送ってくれた分）\n';
+        msgs[0] = Object.assign({}, msgs[0], { text: (head + msgs[0].text).slice(0, 4900) });
+      }
+      send(msgs);
+    } catch (err) {
+      if (isBusy_(err)) { pendingFailed_(job.id, err.message); stuck = job; break; }
+      logErr_('pending', err);
+      pendingDone_(job.id);
+      send([textMsg_((isLate_(job) ? '（' + job.at.slice(11, 16) + ' に送ってくれた分）\n' : '') + errorReply_(err))]);
+    }
+  }
+  // いま届いたメッセージにまだ何も返していなければ「受け取った」と返す
+  if (token && stuck) {
+    const rest = pendingAll_();
+    send([ackMsg_(rest[rest.length - 1] || stuck)]);
+  }
+}
+
+/* 5分おきのトリガー。保留があれば処理する */
+function retryPending() {
+  const uid = prop_('LINE_USER_ID');
+  if (!uid || !pendingAll_().length) return;
+  try { flushPending_(null, uid, BUDGET_JOB); } catch (err) { logErr_('retry', err); }
 }
 
 /* ================= メニュー作成 ================= */
@@ -884,8 +1219,14 @@ function lastByMuscleText_(workouts, today) {
   }).join(' / ');
 }
 
+/* 組み直したメニューを1通のメッセージにする */
+function replanMessage_(date, request, budgetMs) {
+  const plan = makePlan_(date, request, 'chat', budgetMs);
+  return textMsg_(planText_(plan), date === today_() ? ['これでOK', 'もう少し軽めに', '今日は休む'] : null);
+}
+
 /* メニューを作って保存し、整えた形で返す。mode: 'morning' | 'chat' */
-function makePlan_(date, request, mode) {
+function makePlan_(date, request, mode, budgetMs) {
   const ctx = contextBlocks_(date);
   const catalog = kvGet_('catalog', []);
   const userText = [
@@ -900,7 +1241,7 @@ function makePlan_(date, request, mode) {
     '条件: ' + (request || '特になし。記録から最適な内容を判断する'),
   ].join('\n');
 
-  const raw = claude_({ model: prop_('MODEL_PLAN'), effort: prop_('EFFORT_PLAN'), system: PERSONA + '\n\n' + PLAN_RULES, content: userText, schema: PLAN_SCHEMA, maxTokens: 16000 });
+  const raw = ai_({ role: 'plan', system: PERSONA + '\n\n' + PLAN_RULES, text: userText, schema: PLAN_SCHEMA, maxTokens: 16000, budgetMs: budgetMs || BUDGET_JOB });
   const plan = cleanPlan_(raw, catalog, date);
   upsert_('plans', 'date', { date: date, json: JSON.stringify(plan), updatedAt: plan.updatedAt });
   return plan;
@@ -941,28 +1282,46 @@ function morningJob() {
   const uid = prop_('LINE_USER_ID');
   if (!uid) return; // まだ LINE で話しかけられていない
   try {
-    const today = today_();
+    linePush_(uid, morningMessages_(BUDGET_JOB));
+  } catch (err) {
+    logErr_('morning', err);
+    try {
+      if (isBusy_(err)) {
+        // 混雑なら保留して、5分おきのやり直しで送る
+        enqueue_({ kind: 'morning', text: today_(), at: stamp_(), atMs: now_().getTime() }, err.message);
+        linePush_(uid, [textMsg_('おはよう！今朝はAIが混んでて、メニューが少し遅れる🙏 できたらすぐ送るね。')]);
+      } else {
+        linePush_(uid, [textMsg_('おはよう！今朝はメニューをうまく作れなかった🙏 「今日のメニュー作って」と送ってくれたら作り直すね。')]);
+      }
+    } catch (e2) { /* 送れなければ諦める */ }
+  }
+}
+
+/* 今日のメニューを作り、朝のメッセージにする */
+function morningMessages_(budgetMs) {
+  const today = today_();
+  return withLock_(function () {
     const existing = plansAll_()[today];
     const request = existing ? '前日までに決めていた予定（今日のメニュー欄）を基本にして、直近の記録に合わせて整える' : '';
-    const plan = withLock_(function () { return makePlan_(today, request, 'morning'); });
+    const plan = makePlan_(today, request, 'morning', budgetMs);
     const text = planText_(plan);
     const quick = plan.type === 'rest'
       ? ['了解、休む', 'やっぱり動きたい', '有酸素だけやる']
       : ['これでOK', 'もう少し軽めに', '30分で終わらせたい', '今日は休む', '有酸素だけにする'];
-    linePush_(uid, [textMsg_(text, quick)]);
     chatAppend_('assistant', text);
-  } catch (err) {
-    logErr_('morning', err);
-    try { linePush_(uid, [textMsg_('おはよう！今朝はメニューをうまく作れなかった🙏 「今日のメニュー作って」と送ってくれたら作り直すね。')]); } catch (e2) { /* 送れなければ諦める */ }
-  }
+    return [textMsg_(text, quick)];
+  });
 }
 
+/* 朝のメッセージと、保留のやり直し（5分おき）を予約する。入れ直しても増えない */
 function installTrigger_() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'morningJob') ScriptApp.deleteTrigger(t);
+    const fn = t.getHandlerFunction();
+    if (fn === 'morningJob' || fn === 'retryPending') ScriptApp.deleteTrigger(t);
   });
   const hour = Math.min(23, Math.max(0, Math.round(num_(prop_('MORNING_HOUR')))));
   ScriptApp.newTrigger('morningJob').timeBased().atHour(hour).nearMinute(0).everyDays(1).inTimezone(TZ).create();
+  ScriptApp.newTrigger('retryPending').timeBased().everyMinutes(5).create();
   return hour;
 }
 
@@ -973,7 +1332,7 @@ function onOpen() {
     .addItem('初期設定', 'setup')
     .addItem('Webhook URL とアプリの接続コードを表示', 'showKeys')
     .addItem('朝のメッセージの時刻を変える', 'changeMorningHour')
-    .addItem('接続テスト（Claude と LINE）', 'selfTest')
+    .addItem('接続テスト（AI と LINE）', 'selfTest')
     .addItem('いますぐ朝のメッセージを送る', 'morningJob')
     .addToUi();
 }
@@ -990,13 +1349,14 @@ function askProp_(ui, title, key, hint) {
 function setup() {
   const ui = SpreadsheetApp.getUi();
   ensureSheets_();
-  if (!askProp_(ui, '1/3 ウェブアプリの URL', 'WEB_URL', '「デプロイ」で表示された URL（https://script.google.com/macros/s/…/exec）を貼ってください。')) return;
-  if (!askProp_(ui, '2/3 LINE のチャネルアクセストークン', 'LINE_TOKEN', 'LINE Developers の「Messaging API設定」で発行した長期トークンを貼ってください。後で入れるなら空のままOK。')) return;
-  if (!askProp_(ui, '3/3 Claude の APIキー', 'CLAUDE_API_KEY', 'sk-ant- で始まるキーを貼ってください。後で入れるなら空のままOK。')) return;
+  if (!askProp_(ui, '1/4 ウェブアプリの URL', 'WEB_URL', '「デプロイ」で表示された URL（https://script.google.com/macros/s/…/exec）を貼ってください。')) return;
+  if (!askProp_(ui, '2/4 LINE のチャネルアクセストークン', 'LINE_TOKEN', 'LINE Developers の「Messaging API設定」で発行した長期トークンを貼ってください。後で入れるなら空のままOK。')) return;
+  if (!askProp_(ui, '3/4 Gemini の APIキー', 'GEMINI_API_KEY', 'Google AI Studio で発行したキー（AIza… で始まる）を貼ってください。アプリで使っているキーと同じでOK。')) return;
+  if (!askProp_(ui, '4/4 Claude の APIキー（任意）', 'CLAUDE_API_KEY', '入れると、Gemini が混んでいるときの予備として Claude を使います（その分は有料）。使わないなら空のままOK。')) return;
   if (!props_().getProperty('HOOK_KEY')) setProp_('HOOK_KEY', randomKey_());
   if (!props_().getProperty('APP_TOKEN')) setProp_('APP_TOKEN', randomKey_() + randomKey_());
   const hour = installTrigger_();
-  showKeys('設定を保存しました。毎朝 ' + hour + ' 時ごろにメニューを送ります。');
+  showKeys('設定を保存しました。毎朝 ' + hour + ' 時ごろにメニューを送ります。AI が混んでいて処理できなかった分は、5分おきにやり直します。');
 }
 
 function showKeys(note) {
@@ -1027,18 +1387,26 @@ function changeMorningHour() {
 function selfTest() {
   const ui = SpreadsheetApp.getUi();
   const L = [];
-  try {
-    const out = claude_({
-      model: prop_('MODEL_CHAT'), effort: 'low', system: '接続テストです。', content: 'ok という文字だけを返してください。', maxTokens: 2000,
-      schema: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'string' } } },
-    });
-    L.push('Claude（' + prop_('MODEL_CHAT') + '）: OK ' + JSON.stringify(out));
-  } catch (err) { L.push('Claude: NG ' + err.message); }
+  const okSchema = { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'string' } } };
+  const test = { role: 'chat', system: '接続テストです。', text: 'ok という文字だけを返してください。', schema: okSchema, maxTokens: 2000 };
+  L.push('使う AI: ' + (prop_('AI_PROVIDER') === 'claude' ? 'Claude（予備: Gemini）' : 'Gemini（予備: Claude）'));
+  if (prop_('GEMINI_API_KEY')) {
+    try {
+      const out = gemini_(test, Date.now() + 60000);
+      L.push('Gemini（' + prop_('GEMINI_LAST') + '）: OK ' + JSON.stringify(out));
+    } catch (err) { L.push('Gemini: NG ' + err.message); }
+  } else L.push('Gemini: キー未設定');
+  if (prop_('CLAUDE_API_KEY')) {
+    try {
+      const out = claudeFor_(Object.assign({}, test), Date.now() + 60000);
+      L.push('Claude（' + prop_('MODEL_CHAT') + '）: OK ' + JSON.stringify(out));
+    } catch (err) { L.push('Claude: NG ' + err.message); }
+  } else L.push('Claude: キー未設定（使わないならそのままでOK）');
   try {
     const res = UrlFetchApp.fetch(LINE_API + '/info', { headers: { Authorization: 'Bearer ' + prop_('LINE_TOKEN') }, muteHttpExceptions: true });
     L.push('LINE: ' + (res.getResponseCode() === 200 ? 'OK ' + JSON.parse(res.getContentText()).displayName : 'NG ' + res.getResponseCode()));
   } catch (err) { L.push('LINE: NG ' + err.message); }
   L.push('LINE の持ち主: ' + (prop_('LINE_USER_ID') ? '登録済み' : '未登録（LINE でボットに何か送ると登録されます）'));
-  L.push('メニュー作成モデル: ' + prop_('MODEL_PLAN'));
+  L.push('保留中（混雑で後回しにしている分）: ' + pendingAll_().length + '件');
   ui.alert(L.join('\n'));
 }

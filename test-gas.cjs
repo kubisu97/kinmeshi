@@ -12,8 +12,8 @@ function makeEnv() {
   const sheets = {};            // name -> 2次元配列（1行目は見出し）
   const props = {};
   const cache = {};
-  const calls = { claude: [], line: [], triggers: [] };
-  const handlers = { claude: [], lineReplyStatus: 200 };
+  const calls = { claude: [], gemini: [], line: [], triggers: [] };
+  const handlers = { claude: [], gemini: [], lineReplyStatus: 200, lineContentStatus: 200, locked: false };
 
   const makeSheet = (name) => {
     const data = sheets[name] = [];
@@ -58,7 +58,7 @@ function makeEnv() {
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, getUi: () => { throw new Error('UI はテストでは使わない'); } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
     CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
-    LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
+    LockService: { getScriptLock: () => ({ waitLock: () => {}, tryLock: () => !handlers.locked, releaseLock: () => {} }) },
     ContentService: {
       MimeType: { JSON: 'json' },
       createTextOutput: (s) => ({ body: s, setMimeType() { return this; } }),
@@ -67,7 +67,7 @@ function makeEnv() {
     ScriptApp: {
       getProjectTriggers: () => calls.triggers.map(t => ({ getHandlerFunction: () => t.fn, _t: t })),
       deleteTrigger: (t) => { calls.triggers.splice(calls.triggers.indexOf(t._t), 1); },
-      newTrigger: (fn) => { const t = { fn }; const b = { timeBased: () => b, atHour: (h) => (t.hour = h, b), nearMinute: () => b, everyDays: () => b, inTimezone: (z) => (t.tz = z, b), create: () => { calls.triggers.push(t); } }; return b; },
+      newTrigger: (fn) => { const t = { fn }; const b = { timeBased: () => b, atHour: (h) => (t.hour = h, b), nearMinute: () => b, everyDays: () => b, everyMinutes: (m) => (t.every = m, b), inTimezone: (z) => (t.tz = z, b), create: () => { calls.triggers.push(t); } }; return b; },
     },
     Utilities: {
       formatDate: (d, tz, p) => fmt(d, p),
@@ -86,10 +86,21 @@ function makeEnv() {
           if (h.status && h.status !== 200) return res(h.status, { type: 'error', error: { type: h.type || 'api_error', message: h.message || 'x' } });
           return res(200, { model: payload.model, stop_reason: h.stop || 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(h.json) }] });
         }
+        if (url.includes('generativelanguage.googleapis.com')) {
+          const model = decodeURIComponent(url.split('/models/')[1].split(':')[0]);
+          calls.gemini.push({ url, model, headers: opt.headers, body: payload });
+          const h = handlers.gemini.shift();
+          if (!h) throw new Error('Gemini のモックが足りない');
+          if (h.throws) throw new Error(h.throws);
+          if (h.status && h.status !== 200) return res(h.status, { error: { code: h.status, message: h.message || 'x', status: 'X' } });
+          if (h.raw) return res(200, h.raw);
+          const text = h.text !== undefined ? h.text : JSON.stringify(h.json);
+          return res(200, { candidates: [{ content: { role: 'model', parts: [{ text: '考え中', thought: true }, { text }] }, finishReason: h.finish || 'STOP' }] });
+        }
         if (url.includes('/message/reply')) { calls.line.push({ kind: 'reply', body: payload, status: handlers.lineReplyStatus }); return res(handlers.lineReplyStatus, {}); }
         if (url.includes('/message/push')) { calls.line.push({ kind: 'push', body: payload }); return res(200, {}); }
         if (url.includes('/chat/loading/start')) { calls.line.push({ kind: 'loading', body: payload }); return res(202, {}); }
-        if (url.includes('api-data.line.me')) { calls.line.push({ kind: 'content', url }); return res(200, '', { bytes: [0xff, 0xd8, 0xff], type: 'image/jpeg' }); }
+        if (url.includes('api-data.line.me')) { calls.line.push({ kind: 'content', url }); return res(handlers.lineContentStatus, '', { bytes: [0xff, 0xd8, 0xff], type: 'image/jpeg' }); }
         throw new Error('想定外の通信: ' + url);
       },
     },
@@ -128,8 +139,16 @@ function ready(opts = {}) {
   const env = makeEnv();
   Object.assign(env.props, { HOOK_KEY: 'hook', APP_TOKEN: 'apptoken', LINE_TOKEN: 'line-token', CLAUDE_API_KEY: 'sk-test', WEB_URL: 'https://script.google.com/macros/s/X/exec' });
   if (opts.owner !== false) env.props.LINE_USER_ID = 'U_owner';
+  if (opts.gemini) {
+    env.props.GEMINI_API_KEY = 'AIza-test';
+    if (!opts.claude) delete env.props.CLAUDE_API_KEY;
+  }
   return env;
 }
+/* Gemini が混んでいる（3モデル×2回 = 6回とも 503） */
+const geminiBusy = (env) => { for (let i = 0; i < 6; i++) env.handlers.gemini.push({ status: 503, message: 'The model is overloaded.' }); };
+const at = (env, iso) => { env.ctx.now_ = () => new Date(iso); };
+const texts = (call) => call.body.messages.map(m => m.text);
 const sync = (env, extra = {}) => JSON.parse(post(env, Object.assign({ action: 'sync', token: 'apptoken' }, extra)).body);
 
 /* ================= テスト ================= */
@@ -374,13 +393,213 @@ const sync = (env, extra = {}) => JSON.parse(post(env, Object.assign({ action: '
   check(/文章と写真だけ/.test(lastLine(env).body.messages[0].text) && env.calls.claude.length === n + 1, 'スタンプなどには案内を返し、Claude は呼ばない');
 }
 
+/* ================= Gemini ================= */
+
+/* --- Gemini でのやりとり（既定） --- */
+{
+  const env = ready({ gemini: true });
+  sync(env, { profile: { goal: 'cut', weight: 68, targets: { kcal: 2200, p: 130, f: 60, c: 270 } } });
+  env.handlers.gemini.push({ json: Object.assign({}, CHAT_BASE, { reply: '記録したよ。', meals_add: [{ date: TODAY, time: '12:00', name: '牛丼並', kcal: 650, p: 25, f: 20, c: 90, note: '' }] }) });
+  post(env, lineText('昼に牛丼並'), 'hook');
+  const req = env.calls.gemini[0];
+  check(env.calls.claude.length === 0 && req.model === 'gemini-3.5-flash', 'AI_PROVIDER が未設定なら Gemini を使う（候補の先頭から）');
+  check(req.headers['x-goog-api-key'] === 'AIza-test' && /:generateContent$/.test(req.url), 'Gemini へは APIキーをヘッダーで送る');
+  const g = req.body.generationConfig;
+  check(g.responseMimeType === 'application/json' && g.responseJsonSchema.required.includes('meals_add') && g.thinkingConfig.thinkingLevel === 'low', 'JSON の形を指定し、やりとりは考える深さ low');
+  check(/パーソナルトレーナー/.test(req.body.systemInstruction.parts[0].text) && /昼に牛丼並/.test(req.body.contents[0].parts[0].text), 'system と文脈を Gemini の形で渡す');
+  check(!('temperature' in g), 'temperature は指定しない（Gemini 3 はループすることがある）');
+  check(rowsOf(env, 'meals').length === 1 && /📊 今日: 650 \/ 2,200kcal/.test(lastLine(env).body.messages[0].text), 'Gemini の返事で食事を記録し、合計を付ける');
+  check(env.props.GEMINI_LAST === 'gemini-3.5-flash', '通ったモデルを覚える');
+
+  // 写真
+  env.handlers.gemini.push({ json: Object.assign({}, CHAT_BASE, { reply: 'サラダだね。' }) });
+  post(env, lineImage(), 'hook');
+  const parts = env.calls.gemini[1].body.contents[0].parts;
+  check(parts[0].inlineData.mimeType === 'image/jpeg' && parts[0].inlineData.data === Buffer.from([0xff, 0xd8, 0xff]).toString('base64') && typeof parts[1].text === 'string', '写真は inlineData で Gemini に渡す');
+
+  // 項目が欠けた JSON・コードブロックつきでも動く
+  env.handlers.gemini.push({ text: '```json\n{"reply":"やあ！","weights":[{"kg":"65.2"}]}\n```' });
+  post(env, lineText('65.2'), 'hook');
+  check(lastLine(env).body.messages[0].text === 'やあ！' && rowsOf(env, 'weights')[0][1] === 65.2, '欠けた項目は型どおりに埋め、コードブロックも外して読む');
+}
+
+/* --- Gemini の粘り：送り直し・モデル乗り換え・指定を外す --- */
+{
+  const env = ready({ gemini: true });
+  env.handlers.gemini.push({ status: 503 }, { status: 429 }, { json: Object.assign({}, CHAT_BASE, { reply: '通った！' }) });
+  post(env, lineText('混んでる？'), 'hook');
+  const models = env.calls.gemini.map(c => c.model);
+  check(JSON.stringify(models) === JSON.stringify(['gemini-3.5-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite']) && lastLine(env).body.messages[0].text === '通った！', '混雑は同じモデルで送り直し、だめなら次のモデルへ');
+  check(env.props.GEMINI_LAST === 'gemini-3.5-flash-lite', '乗り換えたモデルを覚える');
+  env.handlers.gemini.push({ json: CHAT_BASE });
+  post(env, lineText('次'), 'hook');
+  check(env.calls.gemini[3].model === 'gemini-3.5-flash-lite', '次からは通ったモデルから試す');
+
+  env.handlers.gemini.push({ status: 400, message: 'Invalid JSON payload: unknown field responseJsonSchema' }, { status: 400, message: 'thinking_level is not supported for this model' }, { json: Object.assign({}, CHAT_BASE, { reply: 'OK' }) });
+  post(env, lineText('指定'), 'hook');
+  const [a, b, c] = env.calls.gemini.slice(-3);
+  check(a.body.generationConfig.responseJsonSchema && !b.body.generationConfig.responseJsonSchema && /JSON Schema に合う JSON/.test(b.body.systemInstruction.parts[0].text), '形の指定を断られたら、指示文に書いて送り直す');
+  check(b.body.generationConfig.thinkingConfig && !c.body.generationConfig.thinkingConfig && lastLine(env).body.messages[0].text === 'OK', 'thinkingLevel を断られたら外して送り直す');
+
+  env.handlers.gemini.push({ status: 400, message: 'API key not valid. Please pass a valid API key.' });
+  post(env, lineText('キー'), 'hook');
+  check(/APIキーが正しくない/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 0, 'APIキーの誤りは保留せず、理由を返す');
+
+  env.handlers.gemini.push({ status: 404, message: 'models/x is not found' }, { status: 404 }, { status: 404 });
+  post(env, lineText('モデル'), 'hook');
+  check(/モデルが見つからなかった/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 0, 'モデルが全部見つからなければ、保留せず理由を返す');
+  env.handlers.gemini.push({ status: 404 }, { status: 503 }, { status: 503 }, { status: 404 });
+  post(env, lineText('まざり'), 'hook');
+  check(/受け取ったよ/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 1, '混雑したモデルが1つでもあれば、保留してやり直す');
+  env.ctx.sheet_('pending').deleteRow(2);
+
+  env.handlers.gemini.push({ json: CHAT_BASE, finish: 'SAFETY' });
+  post(env, lineText('？？'), 'hook');
+  check(/返事を作れなかった/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 0, '安全フィルタで止められたら、作れなかったと返す（保留しない）');
+}
+
+/* --- メニュー作成も Gemini で --- */
+{
+  const env = ready({ gemini: true });
+  sync(env, { catalog: CATALOG });
+  env.handlers.gemini.push({ json: Object.assign({}, CHAT_BASE, { reply: '了解、組み直すね。', replan_date: TODAY, replan_request: '30分で' }) }, { json: PLAN_BASE });
+  post(env, lineText('30分しかない'), 'hook');
+  const p = env.calls.gemini[1].body;
+  check(p.generationConfig.thinkingConfig.thinkingLevel === 'medium' && p.generationConfig.responseJsonSchema.required.includes('items'), 'メニュー作成は考える深さ medium で、メニューの形を指定する');
+  check(lastLine(env).body.messages.length === 2 && /【メニュー】胸・三頭/.test(lastLine(env).body.messages[1].text), 'Gemini で組み直したメニューを送る');
+}
+
+/* --- Gemini が混んでいたら Claude を予備に使う --- */
+{
+  const env = ready({ gemini: true, claude: true });
+  geminiBusy(env);
+  env.handlers.claude.push({ json: Object.assign({}, CHAT_BASE, { reply: 'Claude です' }) });
+  post(env, lineText('予備'), 'hook');
+  check(env.calls.gemini.length === 6 && env.calls.claude.length === 1 && lastLine(env).body.messages[0].text === 'Claude です', 'Gemini が全部混んでいたら Claude で返す');
+  env.props.AI_PROVIDER = 'claude';
+  env.handlers.claude.push({ json: CHAT_BASE });
+  post(env, lineText('切り替え'), 'hook');
+  check(env.calls.claude.length === 2 && env.calls.gemini.length === 6, 'AI_PROVIDER=claude なら Claude を先に使う');
+}
+
+/* ================= 保留（混雑でも止めない） ================= */
+
+/* --- 混雑なら「受け取った」と返し、後でやり直して送る --- */
+{
+  const env = ready({ gemini: true });
+  geminiBusy(env);
+  post(env, lineText('夜にビール2杯と唐揚げ'), 'hook');
+  let m = lastLine(env);
+  check(m.kind === 'reply' && /「夜にビール2杯と唐揚げ」、受け取ったよ/.test(m.body.messages[0].text) && /少しあとで送る/.test(m.body.messages[0].text), '混雑で返事が作れなければ、すぐ「受け取った」と返す');
+  let pend = rowsOf(env, 'pending');
+  check(pend.length === 1 && pend[0][3] === 'text' && pend[0][4] === '夜にビール2杯と唐揚げ', '送った内容は保留シートに残る');
+  check(rowsOf(env, 'chat').length === 0 && rowsOf(env, 'meals').length === 0, '保留のあいだは記録もやりとりも書かない');
+
+  // 保留があるあいだに次のメッセージ → 後ろに並ぶ（まだ混雑）
+  geminiBusy(env);
+  post(env, lineText('唐揚げは5個だった'), 'hook');
+  pend = rowsOf(env, 'pending');
+  check(pend.length === 2 && pend[1][4] === '唐揚げは5個だった' && /「唐揚げは5個だった」、受け取ったよ/.test(lastLine(env).body.messages[0].text), '保留があるときの新しいメッセージは後ろに並べ、受け取ったと返す');
+  check(env.calls.gemini.length === 12, '並べるときも、まず古い保留から試す');
+
+  // 何もない5分おきのトリガーは何もしない
+  const env0 = ready({ gemini: true });
+  env0.ctx.retryPending();
+  check(env0.calls.gemini.length === 0 && env0.calls.line.length === 0, '保留が無ければトリガーは何もしない');
+
+  // 10分後、混雑が解けた
+  at(env, '2026-12-02T09:40:00+09:00');
+  env.handlers.gemini.push(
+    { json: Object.assign({}, CHAT_BASE, { reply: '唐揚げとビールで約900kcal。', meals_add: [{ date: TODAY, time: 'x', name: '唐揚げ、ビール2杯', kcal: 900, p: 35, f: 40, c: 60, note: '' }] }) },
+    { json: Object.assign({}, CHAT_BASE, { reply: '5個に直したよ。', meals_remove: ['?'], meals_add: [] }) },
+  );
+  const n = env.calls.line.length;
+  env.ctx.retryPending();
+  const pushes = env.calls.line.slice(n).filter(c => c.kind === 'push');
+  check(pushes.length === 2 && /^（09:30 に送ってくれた分）\n唐揚げとビール/.test(pushes[0].body.messages[0].text) && /5個に直した/.test(pushes[1].body.messages[0].text), 'やり直しは古い順に処理し、いつの分かを添えてプッシュで送る');
+  check(/09:30 に届いたもの/.test(env.calls.gemini[12].body.contents[0].parts[0].text), 'AI には届いた時刻を伝える');
+  const meal = rowsOf(env, 'meals')[0];
+  check(meal[1] === TODAY && meal[2] === '09:30', '時刻の指定が無ければ、届いた時刻で記録する');
+  check(rowsOf(env, 'pending').length === 0 && rowsOf(env, 'chat').length === 4, '処理できた保留は消え、やりとりに残る');
+}
+
+/* --- 写真の保留・あきらめ・ロック中 --- */
+{
+  const env = ready({ gemini: true });
+  geminiBusy(env);
+  post(env, lineImage('img-e1'), 'hook');
+  check(/写真、受け取ったよ/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending')[0][5] === 'img9', '写真は LINE のメッセージ ID を保留しておく');
+  at(env, '2026-12-02T09:35:00+09:00');
+  env.handlers.gemini.push({ json: Object.assign({}, CHAT_BASE, { reply: '鶏むね定食だね。', meals_add: [{ date: TODAY, time: '09:30', name: '鶏むね定食', kcal: 650, p: 50, f: 12, c: 80, note: '' }] }) });
+  env.ctx.retryPending();
+  check(env.calls.line.filter(c => c.kind === 'content').length === 2 && rowsOf(env, 'meals')[0][9] === 'photo', 'やり直すときに写真を取り直して記録する');
+
+  // 写真がもう取れない
+  geminiBusy(env);
+  post(env, lineImage('img-e2'), 'hook');
+  env.handlers.lineContentStatus = 404;
+  env.ctx.retryPending();
+  check(/写真をLINEから取り出せなかった/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 0, '写真が取れなくなっていたら、送り直しを頼んで保留を消す');
+  env.handlers.lineContentStatus = 200;
+
+  // 3時間たっても通らない
+  geminiBusy(env);
+  post(env, lineText('プロテイン飲んだ'), 'hook');
+  at(env, '2026-12-02T13:00:00+09:00');
+  const g = env.calls.gemini.length;
+  env.ctx.retryPending();
+  check(/「プロテイン飲んだ」は、AIの混雑が続いて処理できなかった/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 0 && env.calls.gemini.length === g, '3時間たっても処理できなければ、あきらめて送り直しを頼む');
+
+  // ほかの処理が動いていて待たされたら、保留にする
+  env.handlers.locked = true;
+  post(env, lineText('ロック中'), 'hook');
+  check(/受け取ったよ/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 1 && env.calls.gemini.length === g, 'ほかの処理中で待たされたら、保留にして受け取ったと返す');
+  env.handlers.locked = false;
+}
+
+/* --- 朝のメニュー・組み直しも保留できる --- */
+{
+  const env = ready({ gemini: true });
+  sync(env, { catalog: CATALOG });
+  geminiBusy(env);
+  env.ctx.morningJob();
+  check(/少し遅れる/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending')[0][3] === 'morning', '朝のメニューが混雑で作れなければ、遅れると伝えて保留する');
+  at(env, '2026-12-02T09:45:00+09:00');
+  env.handlers.gemini.push({ json: PLAN_BASE });
+  env.ctx.retryPending();
+  const m = lastLine(env);
+  check(m.kind === 'push' && /^おはよう！/.test(m.body.messages[0].text) && m.body.messages[0].quickReply, 'やり直しで朝のメニューを送る');
+
+  // 前の日の朝の分は捨てる
+  geminiBusy(env);
+  env.ctx.morningJob();
+  at(env, '2026-12-03T07:05:00+09:00');
+  const g = env.calls.gemini.length;
+  env.ctx.retryPending();
+  check(rowsOf(env, 'pending').length === 0 && env.calls.gemini.length === g, '前の日の朝のメニューは作らずに捨てる');
+
+  // 返事はできたが、組み直しだけ混雑
+  at(env, '2026-12-03T08:00:00+09:00');
+  env.handlers.gemini.push({ json: Object.assign({}, CHAT_BASE, { reply: '了解、組み直すね。', replan_date: '2026-12-03', replan_request: '軽めに' }) });
+  geminiBusy(env);
+  post(env, lineText('軽めにして'), 'hook');
+  check(JSON.stringify(texts(lastLine(env))) === JSON.stringify(['了解、組み直すね。', 'メニューの組み直しは、いまAIが混んでるから少しあとで送るね🙏']) && rowsOf(env, 'pending')[0][3] === 'replan', '組み直しだけ混雑なら、返事はすぐ返して組み直しを保留する');
+  at(env, '2026-12-03T08:10:00+09:00');
+  env.handlers.gemini.push({ json: PLAN_BASE });
+  env.ctx.retryPending();
+  check(/【メニュー】胸・三頭/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 0, 'やり直しで組み直したメニューを送る');
+}
+
 /* --- 朝の予約 --- */
 {
   const env = ready();
   env.props.MORNING_HOUR = '6';
   env.ctx.installTrigger_();
   env.ctx.installTrigger_();
-  check(env.calls.triggers.length === 1 && env.calls.triggers[0].fn === 'morningJob' && env.calls.triggers[0].hour === 6 && env.calls.triggers[0].tz === 'Asia/Tokyo', '朝の予約は1つだけ（入れ直しても増えない）');
+  const morning = env.calls.triggers.filter(t => t.fn === 'morningJob');
+  const retry = env.calls.triggers.filter(t => t.fn === 'retryPending');
+  check(env.calls.triggers.length === 2 && morning.length === 1 && morning[0].hour === 6 && morning[0].tz === 'Asia/Tokyo', '朝の予約は1つだけ（入れ直しても増えない）');
+  check(retry.length === 1 && retry[0].every === 5, '保留のやり直しを5分おきに予約する（1つだけ）');
 }
 
 console.log(`\n===== ${ok.length} passed / ${fail.length} failed =====`);
