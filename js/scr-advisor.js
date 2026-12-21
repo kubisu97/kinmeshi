@@ -444,7 +444,7 @@ function renderAdvisor(el) {
     <header class="screen-head">
       <h1 class="screen-title">AIアドバイザー</h1>
     </header>
-    <div class="adv-sub">筋トレ・食事・InBodyの記録を全部見たうえで答えます</div>
+    <div class="adv-sub">${mealsOn() ? '筋トレ・食事・InBodyの記録を全部見たうえで答えます' : '筋トレ・InBodyの記録を全部見たうえで答えます'}</div>
     ${!hasKey ? `
       <section class="card">
         <div class="sug-body">AIを使うにはGemini APIキーの設定が必要です。無料で取得できます。</div>
@@ -454,10 +454,10 @@ function renderAdvisor(el) {
         <div class="adv-log" id="adv-log"></div>
         <div class="adv-actions">
           <button class="btn ghost small" id="adv-gen-w">🏋️ メニューを作る</button>
-          <button class="btn ghost small" id="adv-gen-m">🍽️ 献立を作る</button>
+          <button class="btn ghost small" id="adv-gen-m" ${mealsOn() ? '' : 'hidden'}>🍽️ 献立を作る</button>
         </div>
         <div class="chip-row adv-chips" id="adv-chips">
-          ${ADV_CHIPS.map(c => `<button class="chip" data-q="${esc(c)}">${esc(c)}</button>`).join('')}
+          ${ADV_CHIPS.filter(c => mealsOn() || !/タンパク質/.test(c)).map(c => `<button class="chip" data-q="${esc(c)}">${esc(c)}</button>`).join('')}
         </div>
         <div class="chat-input-row">
           <input type="text" class="input" id="adv-in" placeholder="相談を入力…" autocomplete="off" enterkeyhint="send">

@@ -2,10 +2,10 @@
 'use strict';
 
 (() => {
-  const F = '#d6d5cb';   // 体
-  const E = '#3987e5';   // 器具（アクセント）
-  const S = '#71706a';   // ベンチ・フレーム
-  const G = '#45443f';   // 床
+  const F = 'var(--art-body)';   // 体
+  const E = 'var(--accent)';   // 器具（アクセント）
+  const S = 'var(--art-frame)';   // ベンチ・フレーム
+  const G = 'var(--art-floor)';   // 床
 
   const P = (d, c = F, w = 3.4) => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
   const HEAD = (x, y, r = 4.4) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${F}"/>`;

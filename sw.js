@@ -1,16 +1,19 @@
 /* 筋メシ - Service Worker（オフライン対応） */
-const CACHE = 'kinmeshi-v3.0.0';
+const CACHE = 'kinmeshi-v3.2.0';
 const ASSETS = [
   './',
   './index.html',
   './app.css',
   './manifest.webmanifest',
+  './js/lock.js',
   './js/presets.js',
   './js/art.js',
   './js/store.js',
   './js/sync.js',
   './js/gemini.js',
   './js/suggest.js',
+  './js/movekit.js',
+  './js/export.js',
   './js/charts.js',
   './js/ui.js',
   './js/scr-home.js',

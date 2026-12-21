@@ -121,7 +121,7 @@ const PORT = 4327;
   await page.click('.tabbar button[data-tab="settings"]');
   await page.waitForTimeout(300);
   const st = await page.textContent('#screen');
-  check(/v3\.0\.0/.test(st), 'バージョン表示が v3.0.0');
+  check(/v3\.2\.0/.test(st), 'バージョン表示が v3.2.0');
   check(/LINEトレーナー連携/.test(st) && /InBody連携/.test(st) && /AI設定/.test(st) && /データ/.test(st), '設定の各セクションが出る');
   await page.fill('#st-kcal', '2000');
   await page.dispatchEvent('#st-kcal', 'change');

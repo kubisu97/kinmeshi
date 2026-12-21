@@ -100,9 +100,9 @@ function renderWorkout(el) {
     <div class="card ex-card">
       <div class="ex-head">
         <div class="ex-head-l">
-          <span class="ex-card-art">${exArt(ex.id)}</span>
+          <button class="ex-card-art" data-info="${ex.id}" aria-label="${esc(ex.name)}の説明">${exArt(ex.id)}</button>
           <div>
-            <div class="ex-name">${esc(ex.name)}</div>
+            <button class="ex-name" data-info="${ex.id}">${esc(ex.name)}<span class="ex-name-i" aria-hidden="true">${ICONS.info}</span></button>
             <div class="ex-meta">
               <span class="chip">${MUSCLES[ex.muscle].label}</span>
               ${last ? `<span class="ex-last">前回 ${fmtDateJa(last.date)}: ${esc(fmtSets(last.sets, ex.unit, ex))}</span>` : '<span class="ex-last">はじめての種目</span>'}
@@ -110,8 +110,8 @@ function renderWorkout(el) {
           </div>
         </div>
         <div class="ex-head-btns">
-          <button class="icon-btn" data-trend="${ex.id}" aria-label="成長グラフ">📈</button>
-          <button class="icon-btn" data-del-entry="${ei}" aria-label="種目を削除">✕</button>
+          <button class="icon-btn" data-trend="${ex.id}" aria-label="成長グラフ">${ICONS.chart}</button>
+          <button class="icon-btn" data-del-entry="${ei}" aria-label="種目を削除">${ICONS.xmark}</button>
         </div>
       </div>
       ${target ? `<div class="ex-target">📈 次の目標: ${esc(target.text)}</div>` : ''}
@@ -193,6 +193,7 @@ function renderWorkout(el) {
   const sr = el.querySelector('#save-routine');
   if (sr) sr.addEventListener('click', () => saveRoutineFromToday(date));
   el.querySelectorAll('[data-trend]').forEach(b => b.addEventListener('click', () => openExerciseTrend(b.dataset.trend)));
+  el.querySelectorAll('[data-info]').forEach(b => b.addEventListener('click', () => openExerciseInfo(b.dataset.info)));
 
   // セット入力
   el.querySelectorAll('.set-in').forEach(inp => {
@@ -320,11 +321,17 @@ function renderWorkout(el) {
 }
 
 /* 種目追加シート */
-function openAddExercise(date, screenEl) {
+function openAddExercise(date, screenEl, opts = {}) {
   let gymF = 'all';
   let filter = 'all';
   let q = '';
   const body = sheet('種目を追加', `
+    <div class="seg" role="tablist" id="add-seg">
+      <button role="tab" class="${opts.mode === 'mk' ? '' : 'sel'}" data-mode="gym">ジムの種目</button>
+      <button role="tab" class="${opts.mode === 'mk' ? 'sel' : ''}" data-mode="mk">MoveKitで探す</button>
+    </div>
+    <div id="add-mk" ${opts.mode === 'mk' ? '' : 'hidden'}></div>
+    <div id="add-gym" ${opts.mode === 'mk' ? 'hidden' : ''}>
     <input type="search" class="input" id="ex-search" placeholder="種目名・マシン名で検索">
     <div class="chip-row" id="gym-chips">
       <button class="chip gym sel" data-g="all">すべて</button>
@@ -350,7 +357,30 @@ function openAddExercise(date, screenEl) {
         <button class="btn primary" id="cx-add">作成して追加</button>
       </div>
     </details>
+    </div>
   `);
+
+  // MoveKit で探す（697種目）
+  let mkReady = false;
+  const showMk = (initial) => {
+    if (mkReady) return;
+    mkReady = true;
+    mkListPanel(body.querySelector('#add-mk'), {
+      initial: initial || '',
+      onPick: (slug) => openMkPreview(slug, {
+        onAdd: (exId) => addExerciseToDay(exId),
+        onBack: () => openAddExercise(date, screenEl, { mode: 'mk', q: body.querySelector('#mk-q') ? body.querySelector('#mk-q').value : '' }),
+      }),
+    });
+  };
+  body.querySelectorAll('#add-seg button').forEach(b => b.addEventListener('click', () => {
+    body.querySelectorAll('#add-seg button').forEach(x => x.classList.toggle('sel', x === b));
+    const mk = b.dataset.mode === 'mk';
+    body.querySelector('#add-mk').hidden = !mk;
+    body.querySelector('#add-gym').hidden = mk;
+    if (mk) showMk(q);
+  }));
+  if (opts.mode === 'mk') showMk(opts.q);
 
   const listEl = body.querySelector('#ex-list');
   const renderList = () => {

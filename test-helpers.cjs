@@ -55,14 +55,29 @@ function dayKey(n = 0) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-/* ページを開く前に状態を仕込む。extra で上書き可 */
+/* テスト用のロック（PIN 135790）。PIN そのものではなく、アプリと同じ PBKDF2 のハッシュを入れる */
+const TEST_PIN = '135790';
+function testLockCfg(extra = {}) {
+  const salt = Buffer.from('kinmeshi-test-salt').toString('base64url');
+  const hash = require('crypto').pbkdf2Sync(TEST_PIN, Buffer.from(salt, 'base64url'), 1000, 32, 'sha256').toString('base64url');
+  return Object.assign({ v: 1, salt, iter: 1000, hash, relock: 300, fails: 0, until: 0 }, extra);
+}
+
+/* ページを開く前に状態を仕込む。extra で上書き可。
+   既定ではロックを設定済み・解除済みにして始める（lock: false でロックの設定なし、lock: {...} で設定を指定し未解除） */
 function seed(page, extra = {}) {
-  return page.addInitScript((ex) => {
-    if (sessionStorage.getItem('__seeded')) return; // リロードでは上書きしない
+  const { lock, ...rest } = extra;
+  const lockCfg = lock === false ? null : testLockCfg(lock && typeof lock === 'object' ? lock : {});
+  const unlocked = lock === undefined;
+  return page.addInitScript(([ex, lockCfg, unlocked]) => {
+    // リロードでは上書きしない（__no_reseed：アプリが sessionStorage を消す操作のあとも仕込み直さない）
+    if (sessionStorage.getItem('__seeded') || localStorage.getItem('__no_reseed')) return;
     sessionStorage.setItem('__seeded', '1');
+    if (lockCfg) localStorage.setItem('kinmeshi_lock', JSON.stringify(lockCfg));
+    if (unlocked) sessionStorage.setItem('kinmeshi_unlocked_at', String(Date.now()));
     const base = {
       ver: 1,
-      settings: { apiKey: 'K', model: 'gemini-3.5-flash', targets: { kcal: 2200, p: 130, f: 60, c: 270 }, profile: { weight: 68, goal: 'cut' }, activity: 'mid', restSec: 90, notifyTime: '21:00' },
+      settings: { showMeals: true, apiKey: 'K', model: 'gemini-3.5-flash', targets: { kcal: 2200, p: 130, f: 60, c: 270 }, profile: { weight: 68, goal: 'cut' }, activity: 'mid', restSec: 90, notifyTime: '21:00' },
       inbody: [], routines: [], mealFavs: [], progressPhotos: [], advisorChat: [], customExercises: [],
       workouts: {}, meals: {}, createdAt: new Date().toISOString(),
     };
@@ -70,7 +85,7 @@ function seed(page, extra = {}) {
     const st = Object.assign(base, ex);
     if (ex.settings) st.settings = Object.assign({}, baseSettings, ex.settings);
     localStorage.setItem('kinmeshi_v1', JSON.stringify(st));
-  }, extra);
+  }, [rest, lockCfg, unlocked]);
 }
 
 const aiOk = (t) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] }) });
@@ -87,7 +102,8 @@ const STREAM = '**generativelanguage.googleapis.com/**:streamGenerateContent*';
 const MEAL = { dish: '鶏胸肉と玄米', items: [{ name: '鶏胸肉', amount: '200g', kcal: 220, p: 46, f: 3, c: 0 }], total: { kcal: 680, p: 55, f: 12, c: 78 }, confidence: 0.9, note: '' };
 
 async function launch() {
-  const browser = await chromium.launch();
+  // PW_CHANNEL=chrome で、手元の Chrome を使う（Playwright のブラウザを入れていない端末用）
+  const browser = await chromium.launch(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {});
   const contexts = [];
   const freshPage = async () => {
     const c = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
@@ -105,4 +121,4 @@ async function launch() {
 /* localStorageの状態を読む */
 const readState = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('kinmeshi_v1')));
 
-module.exports = { startServer, makeChecker, ensureFoodJpg, dayKey, seed, aiOk, aiErr, sseOk, GEN, STREAM, MEAL, launch, readState };
+module.exports = { TEST_PIN, testLockCfg, startServer, makeChecker, ensureFoodJpg, dayKey, seed, aiOk, aiErr, sseOk, GEN, STREAM, MEAL, launch, readState };

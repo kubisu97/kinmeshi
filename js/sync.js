@@ -214,7 +214,7 @@ function trainerCardHtml(date, { compact = false } = {}) {
     return `
     <section class="card trainer-card" id="trainer-card">
       <h2 class="card-title">🧑‍🏫 LINEトレーナー</h2>
-      <div class="sug-body">毎朝LINEに今日のメニューが届き、食事や体重もLINEで送るだけで記録されます。</div>
+      <div class="sug-body">${mealsOn() ? '毎朝LINEに今日のメニューが届き、食事や体重もLINEで送るだけで記録されます。' : '毎朝LINEに今日のメニューが届きます。体重もLINEで送るだけで記録されます。'}</div>
       <button class="btn primary small" data-tr="link" style="margin-top:10px">設定でつなぐ</button>
     </section>`;
   }

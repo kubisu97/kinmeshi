@@ -12,13 +12,16 @@ function autoCalcTargets(weight, goal) {
 
 function renderSettings(el) {
   const s = state.settings;
+  const meals = mealsOn();
   el.innerHTML = `
     <header class="screen-head"><h1 class="screen-title">設定</h1></header>
 
     ${trainerSettingsHtml()}
 
+    ${lockSettingsHtml()}
+
     <section class="card">
-      <h2 class="card-title">プロフィールと目標</h2>
+      <h2 class="card-title">${meals ? 'プロフィールと目標' : 'プロフィール'}</h2>
       <div class="form-grid">
         <div class="grid2">
           <label class="f-label">体重(kg)<input type="number" inputmode="decimal" class="input" id="st-weight" value="${s.profile.weight}"></label>
@@ -30,13 +33,13 @@ function renderSettings(el) {
             </select>
           </label>
         </div>
-        <button class="btn ghost small" id="st-auto">体重と目的から目標を自動計算</button>
+        ${!meals ? '' : `<button class="btn ghost small" id="st-auto">体重と目的から目標を自動計算</button>
         <div class="grid4">
           <label class="f-label">kcal<input type="number" inputmode="numeric" class="input" id="st-kcal" value="${s.targets.kcal}"></label>
           <label class="f-label">P(g)<input type="number" inputmode="numeric" class="input" id="st-p" value="${s.targets.p}"></label>
           <label class="f-label">F(g)<input type="number" inputmode="numeric" class="input" id="st-f" value="${s.targets.f}"></label>
           <label class="f-label">C(g)<input type="number" inputmode="numeric" class="input" id="st-c" value="${s.targets.c}"></label>
-        </div>
+        </div>`}
       </div>
     </section>
 
@@ -64,7 +67,7 @@ function renderSettings(el) {
           <div class="hint">※ヘルスケアには骨格筋量・基礎代謝の項目が無いため、この方法で取れるのは体重・体脂肪率（＋除脂肪体重）まで。全項目を記録したい月1回はInBodyアプリの画面スクショ→「📷 読み取り」がおすすめ。</div>
         </details>
         <div class="hint">📂 CSV: 「測定日」と「体重」の列があるCSVなら何でも一括取り込みできます（ジムのLookinBodyからの書き出し、自分の記録表など）。重複する日付は自動でスキップ。</div>
-        <div class="grid2">
+        ${!meals ? '' : `<div class="grid2">
           <label class="f-label">活動量
             <select class="input" id="st-activity">
               <option value="low" ${s.activity === 'low' ? 'selected' : ''}>低め（運動は週1〜2）</option>
@@ -76,7 +79,7 @@ function renderSettings(el) {
             <button class="btn primary" id="ib-calc" ${latestInbody() ? '' : 'disabled'}>InBodyから計算</button>
           </label>
         </div>
-        <div class="hint">基礎代謝×活動量から目標カロリー、除脂肪体重からタンパク質目標を計算します。測定のたびに読み取れば履歴も残ります。</div>
+        <div class="hint">基礎代謝×活動量から目標カロリー、除脂肪体重からタンパク質目標を計算します。測定のたびに読み取れば履歴も残ります。</div>`}
         ${state.inbody.length ? `
         <details class="guide">
           <summary>測定履歴（${state.inbody.length}件）</summary>
@@ -116,26 +119,39 @@ function renderSettings(el) {
     <section class="card">
       <h2 class="card-title">データ</h2>
       <div class="form-grid">
+        <button class="btn primary" id="st-export-log">筋トレの記録を書き出す</button>
+        <div class="hint">何を・何kg・何回・何セットやったかを、読める形（テキスト・CSV）で書き出します。</div>
         <div class="btn-row">
           <button class="btn ghost" id="st-export">バックアップ書き出し</button>
           <button class="btn ghost" id="st-import">読み込み</button>
         </div>
-        <div class="hint">筋トレの記録はこのiPhoneの中に保存されます。LINEトレーナーとつないでいる間は、トレーナー側（自分のGoogleスプレッドシート）にも送られます。食事と体重はスプレッドシートに記録されます。機種変更の前や月1回のバックアップをおすすめします。</div>
+        <div class="hint">筋トレの記録はこのiPhoneの中に保存されます。LINEトレーナーとつないでいる間は、トレーナー側（自分のGoogleスプレッドシート）にも送られます。${meals ? '食事と体重' : '体重'}はスプレッドシートに記録されます。バックアップは機種変更のときに元に戻すためのファイルです（月1回がおすすめ）。</div>
         <button class="btn danger ghost small" id="st-reset">全データを削除</button>
       </div>
     </section>
 
-    <div class="about">筋メシ v3.0.0 ・ あなた専用の筋トレ＆食事管理</div>
+    <h2 class="section-title">表示</h2>
+    <section class="card list-card">
+      <div class="list-row">
+        <span class="list-label">食事の記録を表示</span>
+        <label class="switch"><input type="checkbox" id="st-show-meals" ${meals ? 'checked' : ''}><span></span></label>
+      </div>
+    </section>
+    <div class="list-foot">オフにすると、食事タブ・今日の食事・カロリーの目標を隠して、筋トレの記録だけのアプリになります。これまでの食事の記録は消えません。</div>
+
+    <div class="about">筋メシ v3.2.0 ・ ${meals ? 'あなた専用の筋トレ＆食事管理' : 'あなた専用の筋トレ記録'}<br>${MK_ATTRIBUTION_HTML}</div>
   `;
 
   const $ = id => el.querySelector(id);
   wireTrainerSettings(el);
+  wireLockSettings(el, () => renderSettings(el));
 
   // プロフィール・目標
   const saveTargets = () => {
     state.settings.profile.weight = num($('#st-weight').value) || s.profile.weight;
     state.settings.profile.goal = $('#st-goal').value;
-    state.settings.targets = {
+    // 食事を出していないときは目標（kcal・PFC）の欄が無いので、いまの値を残す
+    if ($('#st-kcal')) state.settings.targets = {
       kcal: Math.max(0, Math.round(num($('#st-kcal').value))),
       p: Math.max(0, Math.round(num($('#st-p').value))),
       f: Math.max(0, Math.round(num($('#st-f').value))),
@@ -144,9 +160,9 @@ function renderSettings(el) {
     saveState();
   };
   ['#st-weight', '#st-goal', '#st-kcal', '#st-p', '#st-f', '#st-c'].forEach(id => {
-    $(id).addEventListener('change', saveTargets);
+    if ($(id)) $(id).addEventListener('change', saveTargets);
   });
-  $('#st-auto').addEventListener('click', () => {
+  if ($('#st-auto')) $('#st-auto').addEventListener('click', () => {
     const t = autoCalcTargets(num($('#st-weight').value) || 65, $('#st-goal').value);
     $('#st-kcal').value = t.kcal; $('#st-p').value = t.p; $('#st-f').value = t.f; $('#st-c').value = t.c;
     saveTargets();
@@ -162,7 +178,7 @@ function renderSettings(el) {
   $('#ib-manual').addEventListener('click', openInbodyManual);
   $('#ib-clip').addEventListener('click', importInbodyFromClipboard);
   $('#ib-csv').addEventListener('click', () => document.getElementById('csv-input').click());
-  $('#st-activity').addEventListener('change', () => { state.settings.activity = $('#st-activity').value; saveState(); });
+  if ($('#st-activity')) $('#st-activity').addEventListener('change', () => { state.settings.activity = $('#st-activity').value; saveState(); });
   const ibCalc = $('#ib-calc');
   if (ibCalc) ibCalc.addEventListener('click', () => {
     const rec = latestInbody();
@@ -225,7 +241,16 @@ function renderSettings(el) {
     }
   });
 
+  // 表示
+  $('#st-show-meals').addEventListener('change', () => {
+    state.settings.showMeals = $('#st-show-meals').checked;
+    saveState();
+    applyTabs();
+    renderSettings(el);
+  });
+
   // データ
+  $('#st-export-log').addEventListener('click', openWorkoutExport);
   $('#st-export').addEventListener('click', () => exportData().then(() => toast('バックアップを書き出しました')));
   $('#st-import').addEventListener('click', () => document.getElementById('import-input').click());
   $('#st-reset').addEventListener('click', async () => {

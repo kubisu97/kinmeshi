@@ -103,6 +103,8 @@ function mealsOf(date) {
     .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
 }
 function workoutOf(date) { return state.workouts[date] || null; }
+/* 食事まわりを画面に出すか（v3.2.0 から既定は出さない。設定の「食事の記録を表示」で戻せる。記録そのものは消さない） */
+function mealsOn() { return !!(state && state.settings && state.settings.showMeals); }
 
 function mealTotals(date) {
   const t = { kcal: 0, p: 0, f: 0, c: 0 };

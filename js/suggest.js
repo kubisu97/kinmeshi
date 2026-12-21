@@ -127,6 +127,7 @@ function workoutSuggestions(date) {
 
 /* 食事の提案カード */
 function mealSuggestions(date) {
+  if (!mealsOn()) return [];
   const d = date || todayStr();
   const out = [];
   const t = mealTotals(d);

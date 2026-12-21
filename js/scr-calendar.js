@@ -28,7 +28,7 @@ function renderCalendar(el) {
     const dstr = dateToStr(d);
     const inMonth = d.getMonth() === m - 1;
     const hasW = workoutDoneSets(dstr) > 0;
-    const hasM = mealsOf(dstr).length > 0;
+    const hasM = mealsOn() && mealsOf(dstr).length > 0;
     if (inMonth && hasW) trainDays++;
     if (inMonth && hasM) mealDays++;
     cellsHtml += `
@@ -47,13 +47,14 @@ function renderCalendar(el) {
       <button class="date-nav-label" id="cal-now">${calMonthLabel(ym)}</button>
       <button class="icon-btn" id="cal-next" aria-label="次の月" ${ym >= today.slice(0, 7) ? 'disabled' : ''}>›</button>
     </div>
-    <div class="cal-stats">この月: 筋トレ <b>${trainDays}</b>日 ・ 食事記録 <b>${mealDays}</b>日${streakDays() > 0 ? ` ・ 🔥${streakDays()}日連続` : ''}</div>
+    <div class="cal-stats">この月: 筋トレ <b>${trainDays}</b>日${mealsOn() ? ` ・ 食事記録 <b>${mealDays}</b>日` : ''}${streakDays() > 0 ? ` ・ 🔥${streakDays()}日連続` : ''}</div>
     <div class="cal-grid">
       ${dows.map((w, i) => `<span class="cal-dow ${i === 0 ? 'sun' : ''}${i === 6 ? 'sat' : ''}">${w}</span>`).join('')}
       ${cellsHtml}
     </div>
-    <div class="cal-legend"><span><i class="cd w"></i> 筋トレ</span><span><i class="cd m"></i> 食事</span></div>
+    ${mealsOn() ? '<div class="cal-legend"><span><i class="cd w"></i> 筋トレ</span><span><i class="cd m"></i> 食事</span></div>' : ''}
     <div id="cal-detail">${calDetailHtml(App.calSel)}</div>
+    <button class="btn tinted big" id="cal-export">筋トレの記録を書き出す</button>
 
     <h2 class="section-title">体組成の推移</h2>
     <section class="card">${inbodyTrendHtml()}</section>
@@ -63,7 +64,7 @@ function renderCalendar(el) {
 
     <section class="card coach-card">
       <h2 class="card-title">📋 AI週間レポート</h2>
-      <div class="sug-body" id="wr-out">${state.weeklyReport ? esc(state.weeklyReport.text) : 'この1週間のトレーニングと食事をAIが総括して、来週の方針を提案します。'}</div>
+      <div class="sug-body" id="wr-out">${state.weeklyReport ? esc(state.weeklyReport.text) : (mealsOn() ? 'この1週間のトレーニングと食事をAIが総括して、来週の方針を提案します。' : 'この1週間のトレーニングをAIが総括して、来週の方針を提案します。')}</div>
       ${state.weeklyReport ? `<div class="hint">生成日: ${esc(state.weeklyReport.date)}</div>` : ''}
       <button class="btn ghost small" id="wr-btn">${state.weeklyReport ? 'もう一度生成' : '今週のレポートを生成'}</button>
     </section>
@@ -78,6 +79,7 @@ function renderCalendar(el) {
     c.addEventListener('click', () => { App.calSel = c.dataset.d; renderCalendar(el); });
   });
   wireCalDetail(el);
+  el.querySelector('#cal-export').addEventListener('click', openWorkoutExport);
   wireProgressPhotos(el);
   wireWeeklyReport(el);
   loadThumbs(el);
@@ -86,7 +88,7 @@ function renderCalendar(el) {
 
 function calDetailHtml(dstr) {
   const w = workoutOf(dstr);
-  const meals = mealsOf(dstr);
+  const meals = mealsOn() ? mealsOf(dstr) : [];
   const t = mealTotals(dstr);
   const g = state.settings.targets;
   const vol = workoutVolume(dstr);
@@ -102,7 +104,7 @@ function calDetailHtml(dstr) {
         const ex = exById(e.exId);
         const done = e.sets.filter(s => s.done);
         if (!ex || done.length === 0) return '';
-        return `<div class="cal-line"><span>${esc(ex.name)}</span><span class="cal-line-r">${esc(fmtSets(done, ex.unit, ex))}</span></div>`;
+        return `<div class="cal-line"><span>${esc(ex.name)}<small class="cal-line-n">${done.length}セット</small></span><span class="cal-line-r">${esc(fmtSets(done, ex.unit, ex))}</span></div>`;
       }).join('')}
       <button class="btn ghost small" id="cal-open-workout">筋トレタブで開く</button>
     </div>` : '';
@@ -122,7 +124,7 @@ function calDetailHtml(dstr) {
         <div class="empty-note small">この日の記録はありません</div>
         <div class="btn-row">
           <button class="btn ghost small" id="cal-open-workout">筋トレを記録</button>
-          <button class="btn ghost small" id="cal-open-meals">食事を見る</button>
+          ${mealsOn() ? '<button class="btn ghost small" id="cal-open-meals">食事を見る</button>' : ''}
         </div>` : ''}
     </section>`;
 }

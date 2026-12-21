@@ -5,10 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>筋メシ｜筋トレ＆食事管理</title>
 <meta name="description" content="自分専用の筋トレ・食事管理アプリ。LINEのトレーナーと連携。">
-<meta name="theme-color" content="#0d0d0d">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="筋メシ">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
@@ -59,12 +61,15 @@
   <input type="file" id="import-input" accept="application/json,.json" hidden>
   <input type="file" id="csv-input" accept=".csv,text/csv,text/plain" hidden>
 
+  <script src="./js/lock.js"></script>
   <script src="./js/presets.js"></script>
   <script src="./js/art.js"></script>
   <script src="./js/store.js"></script>
   <script src="./js/sync.js"></script>
   <script src="./js/gemini.js"></script>
   <script src="./js/suggest.js"></script>
+  <script src="./js/movekit.js"></script>
+  <script src="./js/export.js"></script>
   <script src="./js/charts.js"></script>
   <script src="./js/ui.js"></script>
   <script src="./js/scr-home.js"></script>

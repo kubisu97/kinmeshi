@@ -10,8 +10,16 @@ const App = {
   photoTarget: null,
 };
 
+/* 食事タブは、設定で出すことにしているときだけ見せる */
+function applyTabs() {
+  const b = document.querySelector('.tabbar button[data-tab="meals"]');
+  if (b) b.hidden = !mealsOn();
+}
+
 function switchTab(tab) {
+  if (tab === 'meals' && !mealsOn()) tab = 'home';
   App.tab = tab;
+  applyTabs();
   document.querySelectorAll('.tabbar button').forEach(b => {
     b.classList.toggle('active', b.dataset.tab === tab);
   });
@@ -123,4 +131,5 @@ function showUpdateBar() {
   document.body.appendChild(bar);
 }
 
-document.addEventListener('DOMContentLoaded', init);
+// ロック（PIN / Face ID）を通ってから起動する
+document.addEventListener('DOMContentLoaded', () => lockGate(init));

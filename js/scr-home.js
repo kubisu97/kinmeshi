@@ -34,14 +34,16 @@ function renderHome(el) {
   const muscles = workoutMuscles(d);
   const vol = workoutVolume(d);
   const doneSets = workoutDoneSets(d);
-  const sugs = [...workoutSuggestions(d), ...mealSuggestions(d)].slice(0, 3);
+  const meals = mealsOn();
+  const sugs = [...workoutSuggestions(d), ...(meals ? mealSuggestions(d) : [])].slice(0, 3);
   const linked = trainerLinked();
   const hasMeals = mealsOf(d).length > 0;
 
   el.innerHTML = `
     <header class="screen-head">
       <div>
-        <h1 class="app-title">筋メシ <span class="app-sub">${fmtDateJa(d)}</span></h1>
+        <div class="app-sub">${fmtDateJa(d)}</div>
+        <h1 class="app-title">筋メシ</h1>
       </div>
       ${streak > 0 ? `<span class="streak-chip">🔥 ${streak}日連続</span>` : ''}
     </header>
@@ -62,7 +64,7 @@ function renderHome(el) {
         </div>`}
     </section>
 
-    <section class="card">
+    ${!meals ? '' : `<section class="card">
       <h2 class="card-title">今日の食事</h2>
       <div class="kcal-panel">
         ${donutMeter({ value: t.kcal, goal: g.kcal, over })}
@@ -78,7 +80,7 @@ function renderHome(el) {
         </div>
       </div>
       ${hasMeals ? '' : `<div class="hint" style="margin-top:8px">${linked ? '食べたものをLINEでトレーナーに送ると、ここに出ます。' : 'LINEトレーナーとつなぐと、LINEで送った食事がここに出ます。'}</div>`}
-    </section>
+    </section>`}
 
     ${weightCardHtml()}
 
