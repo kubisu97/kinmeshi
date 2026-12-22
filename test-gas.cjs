@@ -261,7 +261,11 @@ const sync = (env, extra = {}) => JSON.parse(post(env, Object.assign({ action: '
   check(r.ok && r.today === TODAY && r.lineLinked === true, '同期が成功し、今日の日付と連携状態を返す');
   check(rowsOf(env, 'workouts').length === 2, '筋トレ記録が保存される');
   // 1日消して送り直す → サーバーからも消える。期間より前の記録は残る
-  env.sheets.workouts.push(['2026-09-01', JSON.stringify({ entries: [] }), 'old']);
+  // 期間より前の記録（ベンチプレス・腕立て伏せをやったことがある）
+  env.sheets.workouts.push(['2026-09-01', JSON.stringify({ entries: [
+    { exId: 'px01', name: 'ベンチプレス', muscle: 'chest', unit: 'kg', sets: [{ w: 55, r: 8, done: true }] },
+    { exId: 'px07', name: '腕立て伏せ', muscle: 'chest', unit: 'bw', sets: [{ w: 0, r: 15, done: true }] },
+  ] }), 'old']);
   delete days['2026-11-28'];
   sync(env, { workouts: { from: '2026-10-28', days } });
   check(JSON.stringify(rowsOf(env, 'workouts').map(x => x[0])) === JSON.stringify(['2026-09-01', '2026-11-30']), '期間内はアプリの内容で入れ替え、期間より前は残す');
@@ -290,7 +294,7 @@ const sync = (env, extra = {}) => JSON.parse(post(env, Object.assign({ action: '
   const pc = planReq.body.messages[0].content;
   check(/px01: ベンチプレス（胸・重量kg×回数）/.test(pc) && /px07: 腕立て伏せ（胸・自重・回数）/.test(pc), '使える種目の一覧を渡す');
   check(/11\/30\(月\) 脚: スクワット 80kg×5回（メモ: 膝が少し気になる）/.test(pc), '直近の実績（完了セットのみ・メモつき）を渡す');
-  check(/脚: 2日前/.test(pc) && /胸: 記録なし/.test(pc), '部位ごとの間隔を渡す');
+  check(/脚: 2日前/.test(pc) && /胸: 92日前/.test(pc) && /背中: 記録なし/.test(pc), '部位ごとの間隔を渡す');
   check(/条件: 膝が気になるので脚は避けて上半身。45分/.test(pc) && /目的: 増量/.test(pc), '依頼の条件とプロフィールを渡す');
   const saved = JSON.parse(rowsOf(env, 'plans').find(x => x[0] === TODAY)[1]);
   check(saved.title === '胸・三頭' && saved.status === 'proposed' && saved.items.length === 4, 'メニューが保存される（休養日の予定を上書き）');
@@ -590,6 +594,201 @@ const sync = (env, extra = {}) => JSON.parse(post(env, Object.assign({ action: '
   check(/【メニュー】胸・三頭/.test(lastLine(env).body.messages[0].text) && rowsOf(env, 'pending').length === 0, 'やり直しで組み直したメニューを送る');
 }
 
+/* --- やったことのある種目だけで組む・新しい種目は頼まれたら1つずつ --- */
+{
+  const env = ready();
+  const CAT = CATALOG.concat([
+    { id: 'px30', name: 'ケーブルクロスオーバー', muscle: 'chest', unit: 'kg' },
+    { id: 'px31', name: 'ケーブルフライ', muscle: 'chest', unit: 'kg' },
+    { id: 'px40', name: 'トレッドミル', muscle: 'cardio', unit: 'min' },
+  ]);
+  const done = (exId, name, muscle) => ({ exId, name, muscle, unit: 'kg', sets: [{ w: 50, r: 10, done: true }] });
+  sync(env, { catalog: CAT, workouts: { from: '2026-11-01', days: {
+    '2026-11-25': { entries: [done('px01', 'ベンチプレス', 'chest'), done('px20', 'スクワット', 'legs')] },
+    '2026-11-27': { entries: [{ exId: 'px31', name: 'ケーブルフライ', muscle: 'chest', unit: 'kg', sets: [{ w: 10, r: 10, done: false }] }] },
+  } } });
+  const PLAN = Object.assign({}, PLAN_BASE, { items: [
+    { exId: 'px01', name: 'ベンチプレス', sets: [{ w: 60, r: 8 }], note: '' },
+    { exId: 'px30', name: 'ケーブルクロスオーバー', sets: [{ w: 10, r: 12 }], note: '胸を張る' },
+    { exId: '', name: 'ケーブルフライ', sets: [{ w: 10, r: 12 }], note: '' },
+    { exId: 'px40', name: 'トレッドミル', sets: [{ w: 0, r: 15 }], note: '' },
+    { exId: '', name: '胸のストレッチ', sets: [], note: '' },
+  ] });
+
+  // ふだん: 記録にある種目だけ
+  env.handlers.claude.push({ json: PLAN });
+  env.ctx.morningJob();
+  let pc = env.calls.claude[0].body.messages[0].content;
+  const usable = pc.split('## 使える種目')[1].split('## ')[0];
+  check(/やったことのある種目/.test(pc) && /px01: ベンチプレス/.test(usable) && /px20: スクワット/.test(usable) && /px40: トレッドミル/.test(usable), '使える種目は、やったことのある種目（と有酸素）に絞る');
+  check(!/ケーブル/.test(usable) && !/まだやったことのない種目（/.test(pc), 'やったことのない種目（完了していないセットだけの種目も）は渡さない');
+  check(/腕立て伏せ/.test(pc) === false, '記録の無い自重種目も渡さない');
+  let saved = JSON.parse(rowsOf(env, 'plans').find(x => x[0] === TODAY)[1]);
+  check(JSON.stringify(saved.items.map(i => i.name)) === JSON.stringify(['ベンチプレス', 'トレッドミル', '胸のストレッチ']), 'AI がやったことのない種目を入れても外す（名前だけで書かれても）');
+  check(!/はじめて/.test(lastLine(env).body.messages[0].text), 'ふだんは「はじめて」の印が出ない');
+
+  // LINE で「ケーブルやってみたい」→ 挑戦モード
+  env.handlers.claude.push({ json: Object.assign({}, CHAT_BASE, { reply: 'いいね、少しずつ入れていこう！', new_exercises: 'on', memory_add: ['ケーブル種目を試したい'] }) });
+  post(env, lineText('そろそろケーブルもやってみたい'), 'hook');
+  check(/やったことのない種目\nメニューに入れない/.test(env.calls.claude[1].body.messages[0].content), 'やりとりの文脈に、いまの切り替えの状態を渡す');
+  check(/"on":true/.test(rowsOf(env, 'kv').find(x => x[0] === 'newExercises')[1]), '「やってみたい」で挑戦モードになる');
+
+  env.handlers.claude.push({ json: PLAN });
+  env.ctx.morningJob();
+  pc = env.calls.claude[2].body.messages[0].content;
+  check(/## まだやったことのない種目（1種目まで足してよい）\npx07: 腕立て伏せ（胸・自重・回数）\npx30: ケーブルクロスオーバー（胸・重量kg×回数）\npx31: ケーブルフライ/.test(pc) && !/px40: トレッドミル（[^\n]*\n*$/.test(pc.split('## まだやったことのない種目')[1].split('## ')[0]) && /ケーブル種目を試したい/.test(pc), '挑戦モードでは、まだの種目と希望を渡す');
+  saved = JSON.parse(rowsOf(env, 'plans').find(x => x[0] === TODAY)[1]);
+  check(JSON.stringify(saved.items.map(i => i.name)) === JSON.stringify(['ベンチプレス', 'ケーブルクロスオーバー', 'トレッドミル', '胸のストレッチ']) && saved.items[1].isNew === true && !saved.items[0].isNew, '新しい種目は1回に1種目まで（2つ目は外す）');
+  check(/2\. 🔰ケーブルクロスオーバー 10kg×12回（はじめて）/.test(lastLine(env).body.messages[0].text), '新しい種目には「はじめて」の印を付ける');
+
+  // 「まだいい」で戻す
+  env.handlers.claude.push({ json: Object.assign({}, CHAT_BASE, { reply: '了解、慣れた種目でいこう。', new_exercises: 'off' }) });
+  post(env, lineText('やっぱり新しいのはまだいいや'), 'hook');
+  check(/"on":false/.test(rowsOf(env, 'kv').find(x => x[0] === 'newExercises')[1]), '「まだいい」で元に戻る');
+  env.handlers.claude.push({ json: CHAT_BASE });
+  post(env, lineText('おはよう'), 'hook');
+  check(/"on":false/.test(rowsOf(env, 'kv').find(x => x[0] === 'newExercises')[1]), '関係ない話では切り替わらない');
+
+  // 今日だけ頼まれた種目は入れる
+  env.handlers.claude.push({ json: Object.assign({}, CHAT_BASE, { reply: '了解、組み直すね。', replan_date: TODAY, replan_request: '今日はケーブルフライを試したい' }) });
+  env.handlers.claude.push({ json: PLAN });
+  post(env, lineText('今日だけケーブルフライやってみたい'), 'hook');
+  saved = JSON.parse(rowsOf(env, 'plans').find(x => x[0] === TODAY)[1]);
+  check(saved.items.some(i => i.name === 'ケーブルフライ' && i.exId === 'px31' && i.isNew) && !saved.items.some(i => i.name === 'ケーブルクロスオーバー'), '頼まれた種目だけは入れる（ほかの新しい種目は外す）');
+
+  // 記録がまだ無いときは絞らない
+  const env2 = ready();
+  sync(env2, { catalog: CAT });
+  env2.handlers.claude.push({ json: PLAN });
+  env2.ctx.morningJob();
+  const pc2 = env2.calls.claude[0].body.messages[0].content;
+  check(/まだ記録が無いので全種目/.test(pc2) && /px30: ケーブルクロスオーバー/.test(pc2), '記録が無いうちは全種目から選ぶ');
+  check(JSON.parse(rowsOf(env2, 'plans').find(x => x[0] === TODAY)[1]).items.length === 5, '記録が無いうちは種目を外さない');
+}
+
+/* --- 振り返り・提案をそのまま反映する --- */
+{
+  const env = ready();
+  const one = (exId, name, muscle, w, r) => ({ exId, name, muscle, unit: 'kg', sets: [{ w, r, done: true }, { w: w + 20, r: 1, done: false }] });
+  sync(env, { catalog: CATALOG, workouts: { from: '2026-10-01', days: {
+    '2026-11-04': { entries: [one('px01', 'ベンチプレス', 'chest', 55, 8)] },
+    '2026-11-11': { entries: [one('px01', 'ベンチプレス', 'chest', 60, 8), one('px20', 'スクワット', 'legs', 80, 5)] },
+    '2026-11-18': { entries: [one('px01', 'ベンチプレス', 'chest', 60, 8)] },
+    '2026-11-25': { entries: [one('px01', 'ベンチプレス', 'chest', 60, 8), one('px20', 'スクワット', 'legs', 85, 5)] },
+    '2026-12-01': { entries: [one('px20', 'スクワット', 'legs', 85, 5), { exId: 'px07', name: '腕立て伏せ', muscle: 'chest', unit: 'bw', sets: [{ w: 0, r: 12, done: true }] }] },
+  } } });
+
+  // 振り返りを頼む → 8週間のまとめが文脈に入り、返信に「反映する」ボタンが付く
+  env.handlers.claude.push({ json: Object.assign({}, CHAT_BASE, { reply: 'ベンチは3回続けて60kg×8回で止まってる。次は62.5kgで6回を狙おう。これで反映する？', offer_apply: true }) });
+  post(env, lineText('最近の筋トレを振り返って'), 'hook');
+  const c = env.calls.claude[0].body.messages[0].content;
+  check(/10\/12\(月\)の週: 0回/.test(c) && /11\/9\(月\)の週: 1回・2セット（胸1・脚1）/.test(c) && /今週（11\/30\(月\)〜・途中）: 1回・2セット（脚1・胸1）/.test(c), '週ごとの回数・セット数（完了セットのみ・月曜始まり・8週間）を渡す');
+  check(/ベンチプレス: 4回 \/ 55kg×8回（11\/4\(水\)）→ 60kg×8回（11\/25\(水\)）・直近3回同じ/.test(c), '種目ごとの伸びを渡し、止まっている種目に印を付ける');
+  check(/スクワット: 3回 \/ 80kg×5回（11\/11\(水\)）→ 85kg×5回（12\/1\(火\)）\n/.test(c + '\n') && !/スクワット[^\n]*直近3回同じ/.test(c), '伸びている種目には印を付けない');
+  check(!/腕立て伏せ: 1回/.test(c), '1回しかやっていない種目は伸びの一覧に出さない');
+  let m = lastLine(env).body.messages;
+  check(m.length === 1 && JSON.stringify(m[0].quickReply.items.map(i => i.action.text)) === JSON.stringify(['それで反映して', '今回はやめとく']), '提案には「反映する／やめとく」のボタンを付ける');
+  check(rowsOf(env, 'memory').length === 0 && rowsOf(env, 'plans').length === 0, '提案しただけでは何も変えない');
+
+  // 同意 → 方針として覚え、今日のメニューも組み直す
+  env.handlers.claude.push({ json: Object.assign({}, CHAT_BASE, { reply: '方針として覚えた。今日のメニューも組み直すね。', memory_add: ['方針: ベンチプレスは8回×3セットが揃わなくても、3回続けて同じなら2.5kg上げて6回から'], replan_date: TODAY, replan_request: 'ベンチプレスを62.5kg×6回で', offer_apply: true }) });
+  env.handlers.claude.push({ json: PLAN_BASE });
+  post(env, lineText('それで反映して'), 'hook');
+  check(/トレーナー: ベンチは3回続けて60kg×8回で止まってる/.test(env.calls.claude[1].body.messages[0].content), 'どの提案への同意かが分かるよう、直近のやりとりを渡す');
+  check(rowsOf(env, 'memory').length === 1 && /^方針: ベンチプレス/.test(rowsOf(env, 'memory')[0][1]), '同意した提案を方針として覚える');
+  m = lastLine(env).body.messages;
+  check(m.length === 2 && !m[0].quickReply && /【メニュー】/.test(m[1].text), '反映するときは、返事に「反映する」ボタンを付けず、組み直したメニューを続けて送る');
+  check(sync(env).plans[TODAY].items[0].name === 'ベンチプレス', '組み直したメニューがアプリに届く');
+  check(/1\. ベンチプレス 62\.5kg×8回×3セット\n   前回 11\/25\(水\): 60kg×8回\n   └ 前回より2\.5kg上げる/.test(m[1].text) && /4\. 腕立て伏せ 15回\n   前回 12\/1\(火\): 12回/.test(m[1].text), 'メニューの各種目に、前回の実績（完了セットのみ）を添える');
+  check(!/存在しない種目[^\n]*\n   前回/.test(m[1].text) && !/胸のストレッチ\n   前回/.test(m[1].text), '記録の無い項目には前回を出さない');
+  const pc = env.calls.claude[2].body.messages[0].content;
+  check(/m1: 方針: ベンチプレス/.test(pc) && /直近8週間の種目ごとの伸び/.test(pc) && /「方針:」で始まるもの/.test(env.calls.claude[2].body.system), 'メニュー作成に方針と8週間のまとめを渡し、方針を守るよう指示する');
+
+  // 次の日の朝も方針が効く
+  at(env, '2026-12-03T07:00:00+09:00');
+  env.handlers.claude.push({ json: PLAN_BASE });
+  env.ctx.morningJob();
+  check(/m1: 方針: ベンチプレス/.test(env.calls.claude[3].body.messages[0].content), '次の日の朝のメニューにも方針を渡す');
+
+  // 断ったら何も変わらない。ふつうの返事にはボタンを付けない
+  env.handlers.claude.push({ json: Object.assign({}, CHAT_BASE, { reply: '了解、このままいこう。' }) });
+  post(env, lineText('今回はやめとく'), 'hook');
+  check(!lastLine(env).body.messages[0].quickReply && rowsOf(env, 'memory').length === 1, '断ったら何も変えず、ボタンも付けない');
+  const menuCtx = env.calls.claude[4].body.messages[0].content.split('## 今日のメニュー')[1].split('## ')[0];
+  check(/1\. ベンチプレス 62\.5kg×8回×3セット/.test(menuCtx) && !/前回 11\/25/.test(menuCtx), 'AI に渡すメニュー欄には前回を重ねて書かない（実績は別の欄にある）');
+  check(/最近の筋トレを振り返って/.test(env.ctx.helpText_()), '使い方に振り返りを載せる');
+
+  // 記録が無いとき
+  const env2 = ready();
+  env2.handlers.claude.push({ json: CHAT_BASE });
+  post(env2, lineText('最近どう？'), 'hook');
+  const c2 = env2.calls.claude[0].body.messages[0].content;
+  check(/直近8週間のまとめ（週ごとの回数・セット数）\n（記録なし）/.test(c2) && /（2回以上やった種目がまだ無い）/.test(c2), '記録が無いときは「記録なし」と渡す');
+}
+
+/* --- いつもスパルタ --- */
+{
+  const env = ready();
+  env.handlers.claude.push({ json: CHAT_BASE });
+  post(env, lineText('おはよう'), 'hook');
+  let sys = env.calls.claude[0].body.system;
+  check(/厳しいパーソナルトレーナー/.test(sys) && /甘やかさない/.test(sys) && !/親しみやすい/.test(sys), 'やりとりは、いつも厳しい話し方');
+  check(/人格や体型をけなす言葉/.test(sys) && /厳しさより安全を優先する/.test(sys), '厳しくても罵倒はせず、痛み・体調不良では安全を優先する');
+
+  env.handlers.claude.push({ json: PLAN_BASE });
+  env.ctx.morningJob();
+  sys = env.calls.claude[1].body.system;
+  check(/原則、毎日トレーニングする日/.test(sys) && /指定がなければ60分/.test(sys) && /部分痩せはしない/.test(sys) && !/中2〜3日あけて週2回/.test(sys), 'メニューは、ほぼ毎日・60分・脂肪を落とす考え方で組む');
+  check(/ウォームアップ（動的ストレッチ）/.test(sys) && /クールダウン（静的ストレッチ）/.test(sys), 'メニューの最初と最後にストレッチを入れるよう指示する');
+}
+
+/* --- 食事の確認と、寝る前の記録漏れの通知 --- */
+{
+  const env = ready();
+  const meal = (time, name) => env.ctx.append_('meals', { id: 'x' + time, date: TODAY, time, name, kcal: 500, p: 20, f: 10, c: 60, note: '', src: 'text', createdAt: '' });
+  const pushes = () => env.calls.line.filter(c => c.kind === 'push');
+
+  at(env, TODAY + 'T09:30:00+09:00');
+  env.ctx.mealCheckJob();
+  let last = pushes().pop();
+  check(pushes().length === 0 ? false : /朝ごはんの報告がまだ/.test(last.body.messages[0].text) && last.body.messages[0].quickReply.items[0].action.text === '朝は抜いた', '朝: 記録が無ければ確認を送る（「朝は抜いた」ボタン付き）');
+
+  meal('12:10', '牛丼並');
+  const n = pushes().length;
+  at(env, TODAY + 'T13:30:00+09:00');
+  env.ctx.mealCheckJob();
+  check(pushes().length === n, '昼: もう記録があれば送らない');
+
+  at(env, TODAY + 'T20:30:00+09:00');
+  env.ctx.mealCheckJob();
+  check(/夜ごはんの報告/.test(pushes().pop().body.messages[0].text), '夜: 記録が無ければ確認を送る');
+
+  at(env, TODAY + 'T23:00:00+09:00');
+  env.ctx.nightCheckJob();
+  last = pushes().pop().body.messages[0];
+  check(/記録ができてないぞ：朝・夜。/.test(last.text) && last.quickReply.items.map(i => i.action.text).join(',') === '朝は抜いた,夜は抜いた', '23時: 記録が無い食事を挙げて知らせる');
+
+  meal('07:40', 'トーストとコーヒー');
+  meal('19:30', '鶏むねとサラダ');
+  const m = pushes().length;
+  env.ctx.nightCheckJob();
+  check(pushes().length === m, '23時: 3食とも記録があれば送らない');
+
+  const env2 = ready({ owner: false });
+  env2.ctx.mealCheckJob(); env2.ctx.nightCheckJob();
+  check(env2.calls.line.length === 0, 'LINE の持ち主がまだいなければ送らない');
+}
+
+/* --- コードを入れ替えただけでも、食事の確認の予約がそろう --- */
+{
+  const env = ready();
+  env.calls.triggers.push({ fn: 'morningJob', hour: 7 }, { fn: 'retryPending', every: 5 });
+  env.ctx.retryPending();
+  env.ctx.retryPending();
+  const fns = env.calls.triggers.map(t => t.fn);
+  check(fns.filter(f => f === 'mealCheckJob').length === 3 && fns.filter(f => f === 'nightCheckJob').length === 1 && fns.filter(f => f === 'retryPending').length === 1, '5分おきの処理が、足りない予約だけを足す（何度動いても増えない）');
+}
+
 /* --- 朝の予約 --- */
 {
   const env = ready();
@@ -598,7 +797,10 @@ const sync = (env, extra = {}) => JSON.parse(post(env, Object.assign({ action: '
   env.ctx.installTrigger_();
   const morning = env.calls.triggers.filter(t => t.fn === 'morningJob');
   const retry = env.calls.triggers.filter(t => t.fn === 'retryPending');
-  check(env.calls.triggers.length === 2 && morning.length === 1 && morning[0].hour === 6 && morning[0].tz === 'Asia/Tokyo', '朝の予約は1つだけ（入れ直しても増えない）');
+  check(morning.length === 1 && morning[0].hour === 6 && morning[0].tz === 'Asia/Tokyo', '朝の予約は1つだけ（入れ直しても増えない）');
+  const meal = env.calls.triggers.filter(t => t.fn === 'mealCheckJob');
+  const night = env.calls.triggers.filter(t => t.fn === 'nightCheckJob');
+  check(meal.map(t => t.hour).join(',') === '9,13,20' && night.length === 1 && night[0].hour === 23 && env.calls.triggers.length === 6, '食事の確認（9・13・20時台）と23時の通知を予約する（入れ直しても増えない）');
   check(retry.length === 1 && retry[0].every === 5, '保留のやり直しを5分おきに予約する（1つだけ）');
 }
 

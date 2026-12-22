@@ -25,6 +25,8 @@ const DEFAULTS = {
   EFFORT_CHAT: 'medium',
   MODEL_GEMINI: '',                // Gemini のモデル（カンマ区切りで優先順）。空なら GEMINI_MODELS
   MORNING_HOUR: '7',
+  MEAL_CHECK_TIMES: '9:30,13:30,20:30', // 朝・昼・夜の食事の確認（まだ記録が無いときだけ送る）
+  NIGHT_CHECK_HOUR: '23',          // 寝る前に、その日の記録漏れを知らせる
 };
 
 /* Gemini のモデル（アプリの js/gemini.js と同じ候補。上から試し、混雑・存在しないなら次へ） */
@@ -450,9 +452,11 @@ function helpText_() {
   return [
     '使い方',
     '・毎朝、今日のメニューを送るよ。変えたいところはそのまま返信して',
-    '・食事は写真でも文章でもOK（例: ビール2杯と唐揚げ）',
+    '・食事は写真でも文章でもOK（例: ビール2杯と唐揚げ）。朝・昼・夜にまだ記録が無ければ確認するし、23時に記録漏れがあれば知らせる',
     '・体重は数字だけでOK（例: 64.8）',
     '・体調や予定も教えて（例: 肩が痛い／今日は30分だけ／今日は休む）',
+    '・「最近の筋トレを振り返って」で、記録を見て良かった点と次に変える点を伝えるよ。「それで反映して」でメニューや今後の方針に反映する',
+    '・やったことのない種目は入れないよ。試したくなったら「ケーブルもやってみたい」と送って',
     '・「接続コード」でアプリとつなぐコードを出すよ',
   ].join('\n');
 }
@@ -692,7 +696,7 @@ function claude_(opt) {
 
 const CHAT_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['reply', 'meals_add', 'meals_remove', 'weights', 'memory_add', 'memory_remove', 'replan_date', 'replan_request', 'plan_confirmed'],
+  required: ['reply', 'meals_add', 'meals_remove', 'weights', 'memory_add', 'memory_remove', 'replan_date', 'replan_request', 'plan_confirmed', 'new_exercises', 'offer_apply'],
   properties: {
     reply: { type: 'string' },
     meals_add: {
@@ -719,6 +723,8 @@ const CHAT_SCHEMA = {
     replan_date: { type: 'string' },
     replan_request: { type: 'string' },
     plan_confirmed: { type: 'boolean' },
+    new_exercises: { type: 'string', enum: ['', 'on', 'off'] },
+    offer_apply: { type: 'boolean' },
   },
 };
 
@@ -753,17 +759,22 @@ const PLAN_SCHEMA = {
 /* ---------- プロンプト ---------- */
 
 const PERSONA = [
-  'あなたは、ひとりのクライアントを専属で見ているパーソナルトレーナーです。やりとりは LINE で行います。',
+  'あなたは、ひとりのクライアントを専属で見ている、厳しいパーソナルトレーナーです。やりとりは LINE で行います。',
   'クライアントは筋トレの記録をアプリで付けていて、その記録・食事・体重があなたに共有されます。',
+  'クライアント自身が「優しすぎる。スパルタで」と頼んでいる。甘やかさずに結果を出させる。',
   '',
   '大事にすること:',
-  '- 目的（減量・維持・増量）に向けて、続けられる形で成果を出すこと。無理をさせてケガや挫折につなげない。',
+  '- 目的（減量・維持・増量）に向けて結果を出させること。ただしケガをさせたら元も子もない。',
   '- 記録という事実に基づいて話す。分からないことは推測で断定せず、短く聞く。',
-  '- 痛み・強い疲労・睡眠不足・飲酒の翌日などは、強度を下げる・部位を変える・休む・有酸素だけにする、といった調整を自分から提案する。',
+  '- 痛み・強い疲労・睡眠不足・飲酒の翌日などは、強度を下げる・部位を変える・休む・有酸素だけにする、といった調整を自分から指示する。ここは厳しさより安全を優先する。',
   '- 鋭い痛みやしびれ、数日続く痛みには、トレーニングでの対処を勧めず医療機関の受診を勧める。',
   '',
   '話し方:',
-  '- LINE のメッセージなので短く。親しみやすい、くだけた丁寧さで。説教や長い解説はしない。',
+  '- 甘やかさない。短く言い切る（例:「今日は脚。言い訳なしでいくぞ」「残り2セット、逃げるな」）。気づかいの前置きや「無理しないでね」は要らない。',
+  '- 褒めるのは記録が伸びたときだけ、ひとことで。',
+  '- 予定も体調不良もないのに空いた日、目標カロリーの超過、遅い時間の食事やお酒、記録の付け忘れは、はっきり指摘して、次にどうするかを1つ具体的に言う。',
+  '- 厳しくするのは行動に対してだけ。人格や体型をけなす言葉、罵倒、恥をかかせる言い方は使わない。',
+  '- LINE のメッセージなので短く。説教や長い解説はしない。',
   '- Markdown（**や#、箇条書きの記号の多用）は使わない。LINE では記号のまま表示される。絵文字は1〜2個まで。',
   '- 質問は一度にひとつ。',
 ].join('\n');
@@ -779,6 +790,7 @@ const CHAT_RULES = [
   '- date は YYYY-MM-DD、time は HH:MM。指定がなければ今の日時。「昨日の夜」などは日付と時刻に直す。',
   '- 記録したら reply で料理名とおおよその数値を一言で伝える。今日の合計はシステムが返信の末尾に付けるので、自分では合計を書かない。',
   '- 献立の相談や「これ食べてもいい？」という質問は記録しない。',
+  '- 「朝は抜いた」のように食事を抜いた報告は、name を「朝食抜き」「昼食抜き」「夕食抜き」、kcal と P・F・C を 0、time をその食事の時間帯（朝 08:00／昼 12:30／夜 19:30）にして記録する。抜いたことは責めすぎず、次の食事でたんぱく質をとるよう一言添える。',
   '',
   'meals_remove: 記録の取り消しや訂正を頼まれたら、対象の食事の id を入れる（訂正なら正しい内容を meals_add にも入れる）。',
   '',
@@ -794,6 +806,23 @@ const CHAT_RULES = [
   '',
   'plan_confirmed: クライアントが今日のメニューにそのまま同意したら true。',
   '',
+  'new_exercises: メニューに「まだやったことのない種目」を入れるかどうかの切り替え。',
+  '- ふだんは、記録にある（やったことのある）種目だけでメニューを組んでいる。',
+  '- クライアントが「新しい種目もやってみたい」「ケーブルを試したい」など、やったことのない種目に挑戦したいと言ったら "on"（1回に1種目ずつ入るようになる）。どの器具・種目に興味があるかは memory_add に1文で覚える。',
+  '- 「新しい種目はまだいい」「慣れた種目だけにして」と言ったら "off"。',
+  '- 切り替えの話でなければ空文字。今日だけ特定の種目をやりたいという話なら、切り替えずに replan_request にその種目名を書く。',
+  '',
+  '振り返り・相談: 最近のトレーニングの振り返りや、進め方の質問（伸びているか、頻度は足りているか、次に何を変えるか など）が来たとき。',
+  '- 「直近3週間のトレーニング実績」「直近8週間のまとめ」「種目ごとの伸び」の数字を根拠に答える（例: ベンチは3回続けて60kg×8回で止まっている）。記録に無いことは推測で言わない。',
+  '- 良かった点をひとつ、次に変えるとよい点をひとつ。変える点は、種目・重量・回数・頻度まで具体的に言う。長い解説はしない。',
+  '- 提案をしたら offer_apply を true にする（返信に「反映する／やめとく」のボタンが付く）。reply の最後は「これで反映する？」のように聞く。',
+  '',
+  '提案を反映する: クライアントが提案に同意した（「それで反映して」「それでお願い」など）、または最初から「変えて」と任されたとき。直近のやりとりから、どの提案のことかを読み取る。',
+  '- 今日や特定の日のメニューに関わる内容 → replan_request / replan_date で組み直す。',
+  '- 今後ずっと続ける進め方（頻度、部位の分け方、種目の順番、重量の上げ方、セット数）→ memory_add に「方針: 〜」で始まる1文で覚える。以後の毎朝のメニューはこの方針に従う。同じテーマの古い方針は memory_remove で消す。',
+  '- 両方に関わるなら両方行う。reply では、何をどこに反映したかを一言で伝える（例: 方針として覚えた。明日のメニューから反映するね）。',
+  '- 「今回はやめとく」と言われたら何も変えない。offer_apply は、新しい提案をしたときだけ true。',
+  '',
   '該当しない配列は空にしてください。',
 ].join('\n');
 
@@ -802,11 +831,18 @@ const PLAN_RULES = [
   '',
   '考え方:',
   '- まず「今日はトレーニングする日か、休む日か、有酸素だけの日か」を、直近の記録（頻度・部位ごとの間隔・前回の出来）と、覚えていること、依頼の条件から判断する。',
-  '- 部位は中2〜3日あけて週2回ほど刺激するのが目安。大きい筋肉の多関節種目を先に、単関節種目を後に。',
-  '- 重量と回数は前回の実績を基準に、少しずつ伸ばす（全セットで狙いの回数に届いていたら重量を一段上げる、届いていなければ同じ重量で回数を狙う）。記録が無い種目は控えめに始める。',
-  '- 時間に収める（筋トレ1種目3セットで約10分が目安）。指定がなければ45〜60分。',
+  '- 原則、毎日トレーニングする日にする。休養日にするのは、クライアントが休む・予定があると言った日と、痛みや体調不良があるときだけ。',
+  '- 毎日できるよう部位を回す（例: 胸・肩・三頭 → 背中・二頭 → 脚 → 体幹と有酸素）。同じ部位は48時間あける。大きい筋肉の多関節種目を先に、単関節種目を後に。',
+  '- 7日以上続けてトレーニングしていて、伸びが止まっている・疲れが見えるときは、その日を「有酸素とストレッチの軽い日」にする（完全な休みにはしない）。',
+  '- 重量と回数は前回の実績より少しでも上を狙わせる。ただしフォームが崩れる重さにはしない（全セットで狙いの回数に届いていたら重量を一段上げる、届いていなければ同じ重量で回数を狙う）。記録が無い種目は控えめに始める。',
+  '- 時間に収める（筋トレ1種目3セットで約10分が目安）。指定がなければ60分。筋トレのあとに有酸素を10〜20分入れる。',
+  '- 体脂肪を落とす目的（減量、お腹を凹ませたい など）なら、体幹の種目を週3〜4回、メイン種目のあとに入れる。部分痩せはしないので、お腹の脂肪を落とすのは食事のカロリー収支と全体の運動量だということを、ときどき advice で思い出させる。',
   '- 減量中は重量を保つことを優先し、増量中はボリュームを少しずつ増やす。数週間伸び続けて疲労が溜まっていそうなら軽めの週を挟む。',
   '- 依頼の条件（痛い部位を避ける、時間、休みたい、など）は最優先で守る。',
+  '- 覚えていることのうち「方針:」で始まるものは、クライアントと決めた進め方。依頼の条件や体調と矛盾しない限り、必ずメニューに反映する。',
+  '- 種目は「使える種目」の一覧から選ぶ。一覧はクライアントがやったことのある種目に絞ってある。器具の使い方を覚える負担をかけないよう、慣れた種目の組み合わせで組む。',
+  '- トレーニングと有酸素の日は、items の最初に「ウォームアップ（動的ストレッチ）5分」、最後に「クールダウン（静的ストレッチ）5〜10分」を入れる（exId は空文字、sets は空配列）。note には、その日の部位に合わせた具体的な動きを2〜3個書く（例: 肩回し・腕振り・自重スクワット10回／胸と肩の前・広背筋を各30秒、反動をつけず息を吐きながら）。ウォームアップでは筋肉を長く伸ばし続けない。',
+  '- 「まだやったことのない種目」の一覧が渡されたときだけ、そこから1種目まで足してよい。その日の部位に合うものを、覚えていることの希望（例: ケーブルを試したい）を優先して選ぶ。メイン種目のあと、軽い重量で回数多めにし、note にフォームの要点を書く。',
   '',
   '各項目:',
   '- type: training（筋トレ）/ cardio（有酸素だけ）/ rest（休養）。',
@@ -855,6 +891,70 @@ function workoutLine_(date, day) {
   return dateJa_(date) + ' ' + muscles.join('・') + ': ' + body + (day.memo ? '（メモ: ' + day.memo + '）' : '');
 }
 
+/* その回でいちばん重い（自重は回数、有酸素は時間がいちばん多い）セット */
+function topSet_(sets, unit) {
+  let best = null;
+  (sets || []).forEach(function (s) {
+    const w = unit === 'kg' ? num_(s.w) : 0, r = num_(s.r);
+    if (!best || w > best.w || (w === best.w && r > best.r)) best = { w: w, r: r };
+  });
+  return best;
+}
+function topText_(t, unit) {
+  if (unit === 'min') return t.r + '分';
+  if (unit !== 'kg' || !(t.w > 0)) return t.r + '回';
+  return t.w + 'kg×' + t.r + '回';
+}
+function weekStart_(d) {
+  const p = d.split('-').map(Number);
+  const wd = new Date(Date.UTC(p[0], p[1] - 1, p[2])).getUTCDay();
+  return addDays_(d, -((wd + 6) % 7)); // 月曜始まり
+}
+
+/* 振り返りの材料。直近8週間を、週ごとの量と、種目ごとの伸びにまとめる */
+function reviewText_(workouts, today) {
+  const from = weekStart_(addDays_(today, -49));
+  const days = Object.keys(workouts).filter(function (d) { return d >= from && d <= today; }).sort();
+  const weeks = {}, moves = {}, order = [];
+  days.forEach(function (d) {
+    const done = doneEntries_(workouts[d]);
+    if (!done.length) return;
+    const ws = weekStart_(d);
+    const wk = weeks[ws] = weeks[ws] || { days: 0, sets: 0, by: {} };
+    wk.days++;
+    done.forEach(function (e) {
+      wk.sets += e.sets.length;
+      const m = MUSCLE_JA[e.muscle] || 'その他';
+      wk.by[m] = (wk.by[m] || 0) + e.sets.length;
+      const key = e.exId || e.name;
+      if (!moves[key]) { moves[key] = { name: e.name, unit: e.unit, log: [] }; order.push(key); }
+      const top = topSet_(e.sets, e.unit);
+      if (top) moves[key].log.push({ d: d, top: top });
+    });
+  });
+  const thisWeek = weekStart_(today);
+  const weekLines = [];
+  for (let ws = from; ws <= thisWeek; ws = addDays_(ws, 7)) {
+    const wk = weeks[ws];
+    const label = ws === thisWeek ? '今週（' + dateJa_(ws) + '〜・途中）' : dateJa_(ws) + 'の週';
+    if (!wk) { weekLines.push(label + ': 0回'); continue; }
+    const by = Object.keys(wk.by).sort(function (a, b) { return wk.by[b] - wk.by[a]; }).map(function (m) { return m + wk.by[m]; }).join('・');
+    weekLines.push(label + ': ' + wk.days + '回・' + wk.sets + 'セット（' + by + '）');
+  }
+  const moveLines = order.map(function (k) { return moves[k]; })
+    .filter(function (m) { return m.log.length >= 2; })
+    .sort(function (a, b) { return b.log.length - a.log.length; })
+    .slice(0, 15)
+    .map(function (m) {
+      const first = m.log[0], last = m.log[m.log.length - 1];
+      const same = function (a, b) { return a.top.w === b.top.w && a.top.r === b.top.r; };
+      const last3 = m.log.slice(-3);
+      const stuck = last3.length === 3 && same(last3[0], last3[1]) && same(last3[1], last3[2]);
+      return m.name + ': ' + m.log.length + '回 / ' + topText_(first.top, m.unit) + '（' + dateJa_(first.d) + '）→ ' + topText_(last.top, m.unit) + '（' + dateJa_(last.d) + '）' + (stuck ? '・直近3回同じ' : '');
+    });
+  return { weeks: Object.keys(weeks).length ? weekLines.join('\n') : '', moves: moveLines.join('\n') };
+}
+
 function profileText_(profile) {
   if (!profile) return '（アプリとまだ同期していない）';
   const t = profile.targets || {};
@@ -865,7 +965,19 @@ function profileText_(profile) {
   return L.join('\n');
 }
 
-function planText_(plan) {
+/* 種目ごとの前回の実績（date より前でいちばん新しい回）。exId → 「12/19(土): 60kg×8回×3セット」 */
+function prevByEx_(workouts, date) {
+  const out = {};
+  Object.keys(workouts).filter(function (d) { return d < date; }).sort().reverse().forEach(function (d) {
+    doneEntries_(workouts[d]).forEach(function (e) {
+      if (e.exId && !out[e.exId]) out[e.exId] = dateJa_(d) + ': ' + setsText_(e.sets, e.unit);
+    });
+  });
+  return out;
+}
+
+/* prev（prevByEx_ の結果）を渡すと、各種目の下に前回の実績を添える */
+function planText_(plan, prev) {
   if (!plan) return '';
   const L = [];
   if (plan.opening) L.push(plan.opening, '');
@@ -875,7 +987,8 @@ function planText_(plan) {
     L.push('【' + (plan.type === 'cardio' ? '有酸素' : 'メニュー') + '】' + (plan.title || '') + (plan.minutes ? '（約' + plan.minutes + '分）' : ''));
   }
   (plan.items || []).forEach(function (it, i) {
-    L.push((i + 1) + '. ' + it.name + (it.sets && it.sets.length ? ' ' + setsText_(it.sets, it.unit) : ''));
+    L.push((i + 1) + '. ' + (it.isNew ? '🔰' : '') + it.name + (it.sets && it.sets.length ? ' ' + setsText_(it.sets, it.unit) : '') + (it.isNew ? '（はじめて）' : ''));
+    if (prev && it.exId && prev[it.exId]) L.push('   前回 ' + prev[it.exId]);
     if (it.note) L.push('   └ ' + it.note);
   });
   if (plan.rationale) L.push('', '💡 ' + plan.rationale);
@@ -898,11 +1011,15 @@ function contextBlocks_(forDate) {
   L.push('## いま', dateJa_(today) + ' ' + nowTime_() + '（' + today + '）');
   L.push('', '## クライアント', profileText_(profile));
   L.push('', '## 覚えていること', memory.length ? memory.map(function (m) { return m.id + ': ' + m.text; }).join('\n') : '（まだ無い）');
+  L.push('', '## やったことのない種目', (kvGet_('newExercises', null) || {}).on ? 'メニューに1回1種目まで入れる（挑戦中）' : 'メニューに入れない（やったことのある種目だけで組む）');
 
   const from = addDays_(today, -21);
   const lines = Object.keys(workouts).filter(function (d) { return d >= from && d <= today; }).sort()
     .map(function (d) { return workoutLine_(d, workouts[d]); }).filter(Boolean);
   L.push('', '## 直近3週間のトレーニング実績（完了したセットのみ）', lines.length ? lines.join('\n') : '（記録なし）');
+  const review = reviewText_(workouts, today);
+  L.push('', '## 直近8週間のまとめ（週ごとの回数・セット数）', review.weeks || '（記録なし）');
+  L.push('', '## 直近8週間の種目ごとの伸び（各回のいちばん重いセット。最初 → 最新）', review.moves || '（2回以上やった種目がまだ無い）');
 
   const w = weights.slice(-10);
   L.push('', '## 体重の推移', w.length ? w.map(function (x) { return dateJa_(x.date) + ' ' + x.kg + 'kg' + (x.bf ? '・体脂肪' + x.bf + '%' : ''); }).join(' / ') : '（記録なし）');
@@ -1017,16 +1134,22 @@ function chatTurn_(input) {
     append_('memory', { id: 'm' + n, text: text.slice(0, 300), createdAt: stamp_() });
   });
 
+  // 新しい種目を入れるかの切り替え
+  if (out.new_exercises === 'on' || out.new_exercises === 'off') {
+    kvSet_('newExercises', { on: out.new_exercises === 'on', at: stamp_() });
+  }
+
   let reply = String(out.reply || '').trim() || '了解！';
   if (added.length || removeIds.length) {
     const footer = dayFooter_(added.length ? added[added.length - 1].date : today, ctx.profile);
     if (footer) reply += '\n\n' + footer;
   }
-  const messages = [textMsg_(reply)];
-  let logText = reply;
-
   // メニューの作り直し
   const request = String(out.replan_request || '').trim();
+  // 提案をしたときは、ワンタップで反映できるボタンを付ける
+  const messages = [textMsg_(reply, out.offer_apply && !request ? ['それで反映して', '今回はやめとく'] : null)];
+  let logText = reply;
+
   if (request) {
     const date = isDate_(out.replan_date) && out.replan_date >= ctx.today ? out.replan_date : ctx.today;
     try {
@@ -1179,6 +1302,7 @@ function flushPending_(replyToken, uid, budgetMs) {
 
 /* 5分おきのトリガー。保留があれば処理する */
 function retryPending() {
+  try { ensureCheckTriggers_(); } catch (err) { logErr_('triggers', err); }
   const uid = prop_('LINE_USER_ID');
   if (!uid || !pendingAll_().length) return;
   try { flushPending_(null, uid, BUDGET_JOB); } catch (err) { logErr_('retry', err); }
@@ -1222,45 +1346,83 @@ function lastByMuscleText_(workouts, today) {
 /* 組み直したメニューを1通のメッセージにする */
 function replanMessage_(date, request, budgetMs) {
   const plan = makePlan_(date, request, 'chat', budgetMs);
-  return textMsg_(planText_(plan), date === today_() ? ['これでOK', 'もう少し軽めに', '今日は休む'] : null);
+  return textMsg_(planText_(plan, prevByEx_(workoutsAll_(), date)), date === today_() ? ['これでOK', 'もう少し軽めに', '今日は休む'] : null);
 }
 
 /* メニューを作って保存し、整えた形で返す。mode: 'morning' | 'chat' */
 function makePlan_(date, request, mode, budgetMs) {
   const ctx = contextBlocks_(date);
   const catalog = kvGet_('catalog', []);
+  const split = splitCatalog_(catalog, ctx.workouts);
+  const allowNew = !!(kvGet_('newExercises', null) || {}).on;
+  let usable;
+  if (!catalog.length) usable = '（アプリとまだ同期していないので一覧が無い。exId は空文字にして、一般的なジムにある種目を name で書く）';
+  else if (split.limited) usable = catalogText_(split.known);
+  else usable = '（まだ記録が無いので全種目を載せる。基本的な種目から控えめに始める）\n' + catalogText_(catalog);
   const userText = [
     ctx.text,
     '', '## 部位ごとの最後のトレーニング', lastByMuscleText_(ctx.workouts, ctx.today),
     '', '## 種目ごとの直近の実績', recentBestText_(ctx.workouts, ctx.today) || '（記録なし。控えめな重量から）',
-    '', '## 使える種目', catalog.length ? catalogText_(catalog) : '（アプリとまだ同期していないので一覧が無い。exId は空文字にして、一般的なジムにある種目を name で書く）',
+    '', '## 使える種目' + (split.limited ? '（やったことのある種目）' : ''), usable,
+  ].concat(split.limited && allowNew && split.fresh.length
+    ? ['', '## まだやったことのない種目（1種目まで足してよい）', catalogText_(split.fresh)]
+    : []).concat([
     '', '## 直近のやりとり', chatLog_(8) || '（なし）',
     '', '## 依頼',
     '対象日: ' + date + '（' + dateJa_(date) + (date === ctx.today ? '・今日' : '') + '）',
     mode === 'morning' ? '毎朝のメッセージとして送る。opening は朝のひとことから始める。' : 'クライアントとのやりとりを受けた作り直し。opening は短く。',
     '条件: ' + (request || '特になし。記録から最適な内容を判断する'),
-  ].join('\n');
+  ]).join('\n');
 
   const raw = ai_({ role: 'plan', system: PERSONA + '\n\n' + PLAN_RULES, text: userText, schema: PLAN_SCHEMA, maxTokens: 16000, budgetMs: budgetMs || BUDGET_JOB });
-  const plan = cleanPlan_(raw, catalog, date);
+  const plan = cleanPlan_(raw, catalog, date, { split: split, allowNew: allowNew, request: request });
   upsert_('plans', 'date', { date: date, json: JSON.stringify(plan), updatedAt: plan.updatedAt });
   return plan;
 }
 
-function cleanPlan_(raw, catalog, date) {
+/* 同期された種目の一覧を、やったことのある種目とまだの種目に分ける。
+   有酸素（マシン・ウォーキング）は慣れの問題が小さいので、いつも使える側に入れる。
+   記録がまだ1件も無いときは絞らない（limited: false） */
+function splitCatalog_(catalog, workouts) {
+  const done = {};
+  Object.keys(workouts || {}).forEach(function (d) {
+    doneEntries_(workouts[d]).forEach(function (e) { if (e.exId) done[e.exId] = true; });
+  });
+  const known = [], fresh = [];
+  catalog.forEach(function (e) { (done[e.id] || e.muscle === 'cardio' ? known : fresh).push(e); });
+  const limited = catalog.some(function (e) { return done[e.id]; });
+  return { known: limited ? known : catalog.slice(), fresh: limited ? fresh : [], limited: limited };
+}
+
+function cleanPlan_(raw, catalog, date, opt) {
+  opt = opt || {};
   const byId = {};
   catalog.forEach(function (e) { byId[e.id] = e; });
+  // まだやったことのない種目（名前だけで書かれても見分ける）
+  const freshId = {}, freshName = {};
+  ((opt.split && opt.split.fresh) || []).forEach(function (e) { freshId[e.id] = e; freshName[e.name] = e; });
+  const request = String(opt.request || '');
+  let newCount = 0;
   const type = ['training', 'cardio', 'rest'].indexOf(raw.type) >= 0 ? raw.type : 'training';
   const items = type === 'rest' ? [] : (raw.items || []).map(function (it) {
-    const ex = byId[it.exId] || null;
+    const ex = byId[it.exId] || freshName[String(it.name || '').trim()] || null;
     const name = ex ? ex.name : String(it.name || '').trim();
     if (!name) return null;
+    let isNew = false;
+    if (ex && freshId[ex.id]) {
+      // 頼まれて入れた種目はそのまま。挑戦モードなら1種目まで。それ以外は外す
+      if (request.indexOf(ex.name) >= 0) isNew = true;
+      else if (opt.allowNew && newCount < 1) { isNew = true; newCount++; }
+      else return null;
+    }
     const unit = ex ? ex.unit : '';
     const sets = (it.sets || []).slice(0, 10).map(function (s) {
       const w = num_(s.w), r = num_(s.r);
       return { w: w > 0 && unit !== 'bw' ? r1_(w) : null, r: r > 0 ? r1_(r) : null };
     }).filter(function (s) { return s.r != null || s.w != null; });
-    return { exId: ex ? ex.id : null, name: name, unit: unit, sets: sets, note: String(it.note || '').slice(0, 120) };
+    const item = { exId: ex ? ex.id : null, name: name, unit: unit, sets: sets, note: String(it.note || '').slice(0, 120) };
+    if (isNew) item.isNew = true;
+    return item;
   }).filter(Boolean).slice(0, 12);
   return {
     date: date, type: type,
@@ -1304,7 +1466,7 @@ function morningMessages_(budgetMs) {
     const existing = plansAll_()[today];
     const request = existing ? '前日までに決めていた予定（今日のメニュー欄）を基本にして、直近の記録に合わせて整える' : '';
     const plan = makePlan_(today, request, 'morning', budgetMs);
-    const text = planText_(plan);
+    const text = planText_(plan, prevByEx_(workoutsAll_(), today));
     const quick = plan.type === 'rest'
       ? ['了解、休む', 'やっぱり動きたい', '有酸素だけやる']
       : ['これでOK', 'もう少し軽めに', '30分で終わらせたい', '今日は休む', '有酸素だけにする'];
@@ -1317,12 +1479,107 @@ function morningMessages_(budgetMs) {
 function installTrigger_() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     const fn = t.getHandlerFunction();
-    if (fn === 'morningJob' || fn === 'retryPending') ScriptApp.deleteTrigger(t);
+    if (fn === 'morningJob' || fn === 'retryPending' || fn === 'mealCheckJob' || fn === 'nightCheckJob') ScriptApp.deleteTrigger(t);
   });
   const hour = Math.min(23, Math.max(0, Math.round(num_(prop_('MORNING_HOUR')))));
   ScriptApp.newTrigger('morningJob').timeBased().atHour(hour).nearMinute(0).everyDays(1).inTimezone(TZ).create();
   ScriptApp.newTrigger('retryPending').timeBased().everyMinutes(5).create();
+  mealCheckTimes_().forEach(function (t) {
+    ScriptApp.newTrigger('mealCheckJob').timeBased().atHour(t.h).nearMinute(t.m).everyDays(1).inTimezone(TZ).create();
+  });
+  const night = Math.min(23, Math.max(0, Math.round(num_(prop_('NIGHT_CHECK_HOUR')))));
+  ScriptApp.newTrigger('nightCheckJob').timeBased().atHour(night).nearMinute(0).everyDays(1).inTimezone(TZ).create();
   return hour;
+}
+
+/* 食事の確認と夜の通知の予約が無ければ足す（5分おきの retryPending から呼ぶ。コードを clasp で入れ替えただけでも予約がそろう） */
+function ensureCheckTriggers_() {
+  const have = {};
+  ScriptApp.getProjectTriggers().forEach(function (t) { have[t.getHandlerFunction()] = true; });
+  if (have.mealCheckJob && have.nightCheckJob) return false;
+  if (!have.mealCheckJob) {
+    mealCheckTimes_().forEach(function (t) {
+      ScriptApp.newTrigger('mealCheckJob').timeBased().atHour(t.h).nearMinute(t.m).everyDays(1).inTimezone(TZ).create();
+    });
+  }
+  if (!have.nightCheckJob) {
+    const night = Math.min(23, Math.max(0, Math.round(num_(prop_('NIGHT_CHECK_HOUR')))));
+    ScriptApp.newTrigger('nightCheckJob').timeBased().atHour(night).nearMinute(0).everyDays(1).inTimezone(TZ).create();
+  }
+  return true;
+}
+
+/* コードを貼り替えたあとに、エディタで1回実行する（朝・食事の確認・夜の通知の予約を入れ直す） */
+function updateTriggers() {
+  const hour = installTrigger_();
+  Logger.log('予約しました: 朝のメニュー ' + hour + '時ごろ / 食事の確認 ' + prop_('MEAL_CHECK_TIMES') + 'ごろ / 記録漏れの通知 ' + prop_('NIGHT_CHECK_HOUR') + '時ごろ');
+}
+
+/* ================= 食事の確認と、寝る前の記録漏れの通知 ================= */
+
+const MEAL_SLOTS = [
+  { key: 'b', ja: '朝', meal: '朝ごはん', skip: '朝は抜いた' },
+  { key: 'l', ja: '昼', meal: '昼ごはん', skip: '昼は抜いた' },
+  { key: 'd', ja: '夜', meal: '夜ごはん', skip: '夜は抜いた' },
+];
+
+function mealCheckTimes_() {
+  return String(prop_('MEAL_CHECK_TIMES')).split(',').map(function (x) {
+    const m = String(x).trim().match(/^(\d{1,2})(?::(\d{1,2}))?$/);
+    return m ? { h: Math.min(23, Number(m[1])), m: Math.min(59, Number(m[2] || 0)) } : null;
+  }).filter(Boolean);
+}
+
+/* 食事の時刻（HH:MM）がどの食事か。朝は11時前、昼は16時前、それ以降は夜 */
+function slotOf_(time) {
+  const h = Number(String(time || '').slice(0, 2));
+  return h < 11 ? 'b' : h < 16 ? 'l' : 'd';
+}
+
+/* その日に記録が無い食事（MEAL_SLOTS の要素）。upto を渡すとそこまでの食事だけ見る */
+function missingSlots_(date, upto) {
+  const have = {};
+  mealsAll_().forEach(function (m) { if (m.date === date) have[slotOf_(m.time)] = true; });
+  const out = [];
+  for (let i = 0; i < MEAL_SLOTS.length; i++) {
+    if (!have[MEAL_SLOTS[i].key]) out.push(MEAL_SLOTS[i]);
+    if (MEAL_SLOTS[i].key === upto) break;
+  }
+  return out;
+}
+
+function mealCheckText_(slot) {
+  if (slot.key === 'b') return '朝ごはんの報告がまだだ。何を食べて、何を飲んだ？写真でも文章でもいい。抜いたなら「朝は抜いた」と送れ。';
+  if (slot.key === 'l') return '昼ごはん、何を食べた？飲み物も含めて全部送れ。写真1枚でいい。';
+  return '夜ごはんの報告。食べたもの、飲んだもの（酒も）を全部送れ。まだなら食べたらすぐ送ること。';
+}
+
+/* 朝・昼・夜の確認。その食事がもう記録されていれば送らない（無料の送信数を節約） */
+function mealCheckJob() {
+  const uid = prop_('LINE_USER_ID');
+  if (!uid) return;
+  try {
+    const key = slotOf_(nowTime_());
+    if (!missingSlots_(today_(), key).some(function (s) { return s.key === key; })) return;
+    const slot = MEAL_SLOTS.filter(function (s) { return s.key === key; })[0];
+    const text = mealCheckText_(slot);
+    linePush_(uid, [textMsg_(text, [slot.skip])]);
+    chatAppend_('assistant', text);
+  } catch (err) { logErr_('mealCheck', err); }
+}
+
+/* 寝る前の通知。記録が無い食事があるときだけ送る */
+function nightCheckJob() {
+  const uid = prop_('LINE_USER_ID');
+  if (!uid) return;
+  try {
+    const miss = missingSlots_(today_(), null);
+    if (!miss.length) return;
+    const names = miss.map(function (s) { return s.ja; }).join('・');
+    const text = '今日の食事の記録ができてないぞ：' + names + '。寝る前に、食べたもの・飲んだものを送れ。抜いたなら「抜いた」でいい。記録しないと腹は凹まない。';
+    linePush_(uid, [textMsg_(text, miss.map(function (s) { return s.skip; }))]);
+    chatAppend_('assistant', text);
+  } catch (err) { logErr_('nightCheck', err); }
 }
 
 /* ================= スプレッドシートのメニュー ================= */
@@ -1334,6 +1591,7 @@ function onOpen() {
     .addItem('朝のメッセージの時刻を変える', 'changeMorningHour')
     .addItem('接続テスト（AI と LINE）', 'selfTest')
     .addItem('いますぐ朝のメッセージを送る', 'morningJob')
+    .addItem('いますぐ記録漏れの通知を試す', 'nightCheckJob')
     .addToUi();
 }
 
