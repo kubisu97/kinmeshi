@@ -145,10 +145,12 @@ function renderWorkout(el) {
   }
 
   const cMin = cardioMinutes(date);
+  const allSets = w.entries.reduce((a, e) => a + e.sets.length, 0);
   el.innerHTML = `
     <header class="screen-head"><h1 class="screen-title">筋トレ</h1></header>
     ${dateNavHtml(date, 'wd')}
     ${trainerCardHtml(date, { compact: true })}
+    ${allSets ? `<div class="prog day-prog" role="img" aria-label="${allSets}セット中${doneSets}セット完了"><i style="width:${Math.round(doneSets / allSets * 100)}%"></i></div>` : ''}
     ${doneSets > 0 ? `<div class="day-summary">${doneSets}セット完了${vol > 0 ? ` ・ 総ボリューム <b>${Math.round(vol).toLocaleString()}</b> kg` : ''}${cMin > 0 ? ` ・ 有酸素 <b>${cMin}</b>分` : ''}</div>` : ''}
     ${w.entries.length >= 2 ? `<div class="ex-list-head"><span>${w.entries.length}種目</span><button class="ex-reorder" id="reorder-ex" type="button">↕ 順番を変える</button></div>` : ''}
     ${entriesHtml || `<div class="empty-note">「＋ 種目を追加」からトレーニングを記録しましょう</div>`}

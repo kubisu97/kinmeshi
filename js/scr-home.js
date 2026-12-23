@@ -24,6 +24,54 @@ function weightCardHtml() {
     </section>`;
 }
 
+/* 今週の帯（日曜はじまり。記録タブのカレンダーと同じ）と、今日の筋トレの行 */
+function weekCardHtml(d) {
+  const start = addDays(d, -strToDate(d).getDay());
+  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  const trained = days.filter(x => workoutDoneSets(x) > 0).length;
+  const strip = days.map((x, i) => {
+    const done = workoutDoneSets(x) > 0;
+    return `
+        <button class="wk-day${done ? ' done' : ''}${x === d ? ' today' : ''}" data-d="${x}" aria-label="${fmtDateJa(x)}${done ? ' 筋トレ済み' : ''}" ${x > d ? 'disabled' : ''}>
+          <small>${WEEKDAYS_JA[i]}</small><b>${strToDate(x).getDate()}</b><i></i>
+        </button>`;
+  }).join('');
+
+  // 今日の部位：記録に入れた種目 → 無ければトレーナーのメニュー
+  const w = workoutOf(d);
+  const entries = w ? w.entries : [];
+  const planItems = planUsableItems(planFor(d));
+  const exs = (entries.length ? entries : planItems).map(e => exById(e.exId)).filter(Boolean);
+  const muscles = Object.keys(MUSCLES).filter(m => exs.some(ex => ex.muscle === m));
+  const total = entries.reduce((a, e) => a + e.sets.length, 0);
+  const done = workoutDoneSets(d);
+  const vol = workoutVolume(d), cMin = cardioMinutes(d);
+  const amount = [vol > 0 ? `${Math.round(vol).toLocaleString()}kg` : '', cMin > 0 ? `有酸素${cMin}分` : ''].filter(Boolean).join(' ・ ');
+  const sub = total
+    ? `${done} / ${total}セット`
+    : exs.length ? `${exs.length}種目の予定` : 'まだ記録がありません';
+  const label = !total ? '開く' : done === 0 ? '始める' : done < total ? '続ける' : '見る';
+  // 目立つボタンは1画面に1つ。トレーナーの「このメニューで始める」が出るときは譲る
+  const waiting = planItems.length > 0 && !planIsApplied(d, planFor(d));
+  const strong = !waiting && (!total || done < total);
+  return `
+    <section class="card week-card">
+      <div class="wk-head"><span>今週</span><span>筋トレ <b>${trained}</b>日</span></div>
+      <div class="wk-strip">${strip}</div>
+      <div class="td-row">
+        <span class="td-ic" aria-hidden="true">${ICONS.workout}</span>
+        <div class="td-t">
+          <h2 class="td-label">今日の筋トレ</h2>
+          ${muscles.length ? `<div class="td-name">${muscles.map((m, i) => `<span class="nw">${MUSCLES[m].label}${i < muscles.length - 1 ? '・' : ''}</span>`).join('')}</div>` : ''}
+          <div class="td-sub">${sub}</div>
+        </div>
+        ${bodyMapMini(muscles)}
+        <button class="btn ${strong ? 'primary' : 'ghost'} small" id="tw-open">${label}</button>
+      </div>
+      ${total ? `<div class="td-prog"><div class="prog" aria-hidden="true"><i style="width:${Math.round(done / total * 100)}%"></i></div>${amount ? `<span>${amount}</span>` : ''}</div>` : ''}
+    </section>`;
+}
+
 function renderHome(el) {
   const d = todayStr();
   const t = mealTotals(d);
@@ -31,9 +79,6 @@ function renderHome(el) {
   const remain = g.kcal - t.kcal;
   const over = t.kcal > g.kcal * 1.05;
   const streak = streakDays();
-  const muscles = workoutMuscles(d);
-  const vol = workoutVolume(d);
-  const doneSets = workoutDoneSets(d);
   const meals = mealsOn();
   const sugs = [...workoutSuggestions(d), ...(meals ? mealSuggestions(d) : [])].slice(0, 3);
   const linked = trainerLinked();
@@ -42,27 +87,15 @@ function renderHome(el) {
   el.innerHTML = `
     <header class="screen-head">
       <div>
-        <div class="app-sub">${fmtDateJa(d)}</div>
         <h1 class="app-title">筋メシ</h1>
+        <div class="app-sub">${fmtDateJa(d)}</div>
       </div>
       ${streak > 0 ? `<span class="streak-chip">🔥 ${streak}日連続</span>` : ''}
     </header>
 
-    ${trainerCardHtml(d)}
+    ${weekCardHtml(d)}
 
-    <section class="card">
-      <h2 class="card-title">今日の筋トレ</h2>
-      ${doneSets > 0 ? `
-        <div class="today-workout">
-          <div class="tw-main">${muscles.map(m => `<span class="chip">${MUSCLES[m].label}</span>`).join('')}</div>
-          <div class="tw-stats">${doneSets}セット${vol > 0 ? ` ・ 総ボリューム <b>${Math.round(vol).toLocaleString()}</b>kg` : ''}${cardioMinutes(d) > 0 ? ` ・ 有酸素 <b>${cardioMinutes(d)}</b>分` : ''}</div>
-          <button class="btn ghost small" id="tw-open">記録を見る</button>
-        </div>` : `
-        <div class="today-workout empty">
-          <div class="tw-stats muted">まだ記録がありません</div>
-          <button class="btn ${planFor(d) && planUsableItems(planFor(d)).length ? 'ghost' : 'primary'} small" id="tw-open">筋トレの記録を開く</button>
-        </div>`}
-    </section>
+    ${trainerCardHtml(d)}
 
     ${!meals ? '' : `<section class="card">
       <h2 class="card-title">今日の食事</h2>
@@ -90,6 +123,11 @@ function renderHome(el) {
   `;
 
   el.querySelector('#tw-open').addEventListener('click', () => switchTab('workout'));
+  el.querySelectorAll('.wk-day').forEach(b => b.addEventListener('click', () => {
+    App.calSel = b.dataset.d;
+    App.calMonth = b.dataset.d.slice(0, 7);
+    switchTab('calendar');
+  }));
   wireTrainerCard(el, d, () => switchTab('workout'));
   wireSuggestionCards(el);
   initChartTips(el);

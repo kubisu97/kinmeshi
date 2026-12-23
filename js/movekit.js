@@ -204,6 +204,15 @@ function bodyMapSvg(pm, sm) {
     <text x="180" y="235" text-anchor="middle" class="bm-cap">後ろ</text>
   </svg>`;
 }
+/* 行の右に置く小さい筋肉マップ（飾り。部位名は文字でも出す） */
+function bodyMapMini(muscles) {
+  const pick = (k) => [...new Set(muscles.flatMap(m => (APP_TO_MK[m] || { pm: [], sm: [] })[k]))];
+  const pm = pick('pm'), sm = pick('sm');
+  if (!pm.length) return '';
+  const cls = (p) => p === 'base' ? 'bm-base' : pm.includes(p) ? 'bm-on' : sm.includes(p) ? 'bm-sub' : 'bm-off';
+  const fig = (parts, x) => `<g transform="translate(${x} 0)">${parts.map(([p, d]) => `<g class="${cls(p)}">${d}</g>`).join('')}</g>`;
+  return `<svg class="bodymap-mini" viewBox="18 6 184 222" aria-hidden="true">${fig(BODY_FRONT, 0)}${fig(BODY_BACK, 100)}</svg>`;
+}
 function muscleChipsHtml(pm, sm) {
   const c = (arr, k) => arr.map(m => `<span class="mchip ${k}">${esc(mkMuscleJa(m))}</span>`).join('');
   return `<div class="mchips">${pm.length ? `<span class="mlab">メイン</span>${c(pm, 'on')}` : ''}${sm.length ? `<span class="mlab">サブ</span>${c(sm, 'sub')}` : ''}</div>`;

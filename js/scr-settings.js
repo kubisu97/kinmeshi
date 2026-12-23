@@ -139,7 +139,7 @@ function renderSettings(el) {
     </section>
     <div class="list-foot">オフにすると、食事タブ・今日の食事・カロリーの目標を隠して、筋トレの記録だけのアプリになります。これまでの食事の記録は消えません。</div>
 
-    <div class="about">筋メシ v3.2.0 ・ ${meals ? 'あなた専用の筋トレ＆食事管理' : 'あなた専用の筋トレ記録'}<br>${MK_ATTRIBUTION_HTML}</div>
+    <div class="about">筋メシ v3.3.0 ・ ${meals ? 'あなた専用の筋トレ＆食事管理' : 'あなた専用の筋トレ記録'}<br>${MK_ATTRIBUTION_HTML}</div>
   `;
 
   const $ = id => el.querySelector(id);
