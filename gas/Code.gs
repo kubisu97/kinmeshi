@@ -43,10 +43,13 @@ const PENDING_GIVEUP_MS = 3 * 3600 * 1000; // これより古い保留はあき�
 /* 拒否されたときにサーバー側で別モデルへ切り替える指定（fallbacks）が使えるモデル */
 const FALLBACK_MODELS = ['claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-fable-5-1'];
 
+const LOG_SHEET = '筋トレ記録'; // 人が読むための表（workouts から自動で作る。手で直しても次の同期で戻る）
 const SHEETS = {
   meals: ['id', 'date', 'time', 'name', 'kcal', 'p', 'f', 'c', 'note', 'src', 'createdAt'],
   weights: ['date', 'kg', 'bf', 'createdAt'],
   workouts: ['date', 'json', 'updatedAt'],
+  workouts_history: ['date', 'json', 'updatedAt', 'savedAt', 'reason'], // 消した・直した筋トレ記録の控え
+  [LOG_SHEET]: ['日付', '曜日', '種目', '部位', 'セット', '重量(kg)', '回数', '時間(分)', '距離(km)', 'メモ'],
   plans: ['date', 'json', 'updatedAt'],
   chat: ['ts', 'role', 'text'],
   memory: ['id', 'text', 'createdAt'],
@@ -173,10 +176,13 @@ function replaceAll_(name, objs) {
   const sh = sheet_(name);
   const head = SHEETS[name];
   const last = sh.getLastRow();
-  if (last > 1) sh.getRange(2, 1, last - 1, head.length).clearContent();
-  if (!objs.length) return;
-  const vals = objs.map(function (o) { return head.map(function (h) { return o[h] == null ? '' : o[h]; }); });
-  sh.getRange(2, 1, vals.length, head.length).setValues(vals);
+  // 先に書いてから余った行を消す（途中で止まっても、全部消えた状態にならないように）
+  if (objs.length) {
+    const vals = objs.map(function (o) { return head.map(function (h) { return o[h] == null ? '' : o[h]; }); });
+    sh.getRange(2, 1, vals.length, head.length).setValues(vals);
+  }
+  const extra = last - 1 - objs.length;
+  if (extra > 0) sh.getRange(2 + objs.length, 1, extra, head.length).clearContent();
 }
 /* key 列が一致する行を上書き、無ければ追加 */
 function upsert_(name, keyCol, obj) {
@@ -261,18 +267,79 @@ function handleApp_(body) {
   }
 }
 
-/* from 以降の筋トレ記録を、アプリから届いた内容で入れ替える（アプリが正） */
+/* from 以降の筋トレ記録を、アプリから届いた内容に合わせる（アプリが正）。
+   ただし、完了した記録がシートから黙って消えることはないようにする。
+   - 完了した記録のある日が2日以上まとめて無くなる、または届いた記録が空のときは、アプリ側のデータが消えたとみなして元の行を残す
+   - 1日だけ消した・セットを直したときはアプリに合わせ、元の内容を workouts_history に控える */
 function saveWorkoutWindow_(from, days) {
-  const keep = rows_('workouts')
-    .map(function (r) { return { date: cellDate_(r.date), json: String(r.json), updatedAt: String(r.updatedAt) }; })
-    .filter(function (r) { return isDate_(r.date) && r.date < from; });
   const ts = stamp_();
-  Object.keys(days).filter(isDate_).forEach(function (d) {
-    if (d < from) return;
-    keep.push({ date: d, json: JSON.stringify(days[d]), updatedAt: ts });
+  const next = {};
+  const old = {};
+  rows_('workouts').forEach(function (r) {
+    const d = cellDate_(r.date);
+    if (!isDate_(d)) return;
+    const row = { date: d, json: String(r.json), updatedAt: String(r.updatedAt) };
+    if (d < from) next[d] = row; else old[d] = row;
   });
-  keep.sort(function (a, b) { return a.date < b.date ? -1 : 1; });
-  replaceAll_('workouts', keep);
+  const incoming = Object.keys(days).filter(function (d) { return isDate_(d) && d >= from; });
+  const hasDone = function (d) { return doneEntries_(days[d]).length > 0; };
+  const lost = Object.keys(old).filter(function (d) { return doneKeys_(parseDay_(old[d].json)).length && !(days[d] && hasDone(d)); });
+  const wiped = lost.length >= 2 || (lost.length > 0 && !incoming.some(hasDone));
+
+  incoming.forEach(function (d) { next[d] = { date: d, json: JSON.stringify(days[d]), updatedAt: ts }; });
+  if (wiped) lost.forEach(function (d) { next[d] = old[d]; });
+
+  // 書き換える前に、無くなるセットのある日を控える
+  Object.keys(old).sort().forEach(function (d) {
+    const left = next[d] ? doneKeys_(parseDay_(next[d].json)) : [];
+    const gone = doneKeys_(parseDay_(old[d].json)).some(function (k) {
+      const at = left.indexOf(k);
+      if (at < 0) return true;
+      left.splice(at, 1);
+      return false;
+    });
+    if (gone) append_('workouts_history', { date: d, json: old[d].json, updatedAt: old[d].updatedAt, savedAt: ts, reason: next[d] ? '変更前' : '削除前' });
+  });
+
+  replaceAll_('workouts', Object.keys(next).sort().map(function (d) { return next[d]; }));
+  try { writeWorkoutLog_(); } catch (err) { logErr_('workoutLog', err); } // 読む用の表が作れなくても同期は止めない
+}
+function parseDay_(json) { try { return JSON.parse(json); } catch (e) { return null; } }
+/* 完了したセットを1つずつ文字にしたもの（消えたセットがあるかを比べる） */
+function doneKeys_(day) {
+  const out = [];
+  doneEntries_(day).forEach(function (e) { e.sets.forEach(function (s) { out.push([e.exId, num_(s.w), num_(s.r)].join('|')); }); });
+  return out;
+}
+
+/* 人が読むための表「筋トレ記録」を workouts から作り直す（1セット1行・新しい日が上）。中身が同じなら書かない */
+function writeWorkoutLog_() {
+  const all = workoutsAll_();
+  const head = SHEETS[LOG_SHEET];
+  const objs = [];
+  Object.keys(all).sort().reverse().forEach(function (d) {
+    const wd = WD_JA[new Date(d + 'T00:00:00Z').getUTCDay()];
+    let memo = all[d].memo || '';
+    doneEntries_(all[d]).forEach(function (e) {
+      e.sets.forEach(function (s, i) {
+        const w = num_(s.w), r = num_(s.r), min = e.unit === 'min';
+        const vals = [d, wd, e.name, MUSCLE_JA[e.muscle] || '', i + 1, e.unit === 'kg' ? w : '', min ? '' : r, min ? r : '', min && w > 0 ? w : '', memo];
+        const o = {};
+        head.forEach(function (h, c) { o[h] = String(vals[c]); });
+        objs.push(o);
+        memo = '';
+      });
+    });
+  });
+  const flat = function (list) { return JSON.stringify(list.map(function (o) { return head.map(function (h) { return h === '日付' ? cellDate_(o[h]) : String(o[h]); }); })); };
+  if (flat(rows_(LOG_SHEET)) !== flat(objs)) replaceAll_(LOG_SHEET, objs);
+}
+/* まだ表が無ければ作る（5分おきの処理から。アプリの同期を待たずに用意する） */
+function ensureWorkoutLog_() {
+  if (ss_().getSheetByName(LOG_SHEET)) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try { writeWorkoutLog_(); } finally { lock.releaseLock(); }
 }
 
 function syncPayload_() {
@@ -1303,6 +1370,7 @@ function flushPending_(replyToken, uid, budgetMs) {
 /* 5分おきのトリガー。保留があれば処理する */
 function retryPending() {
   try { ensureCheckTriggers_(); } catch (err) { logErr_('triggers', err); }
+  try { ensureWorkoutLog_(); } catch (err) { logErr_('workoutLog', err); }
   const uid = prop_('LINE_USER_ID');
   if (!uid || !pendingAll_().length) return;
   try { flushPending_(null, uid, BUDGET_JOB); } catch (err) { logErr_('retry', err); }

@@ -789,6 +789,47 @@ const sync = (env, extra = {}) => JSON.parse(post(env, Object.assign({ action: '
   check(fns.filter(f => f === 'mealCheckJob').length === 3 && fns.filter(f => f === 'nightCheckJob').length === 1 && fns.filter(f => f === 'retryPending').length === 1, '5分おきの処理が、足りない予約だけを足す（何度動いても増えない）');
 }
 
+/* --- 筋トレの記録がシートから消えない --- */
+{
+  const env = ready();
+  const day = (id, name, unit, sets, memo = '') => ({ entries: [{ exId: id, name, muscle: unit === 'min' ? 'cardio' : 'chest', unit, sets: sets.map(([w, r, done = true]) => ({ w, r, done })) }], memo });
+  const full = {
+    '2026-11-26': day('px01', 'ベンチプレス', 'kg', [[60, 8], [60, 7]], '調子よい'),
+    '2026-11-28': day('c1', 'トレッドミル', 'min', [[3, 20]]),
+    '2026-11-30': day('px01', 'ベンチプレス', 'kg', [[62.5, 8], [62.5, 6, false]]),
+  };
+  const push = (days, from = '2026-10-28') => sync(env, { workouts: { from, days } });
+  const dates = () => rowsOf(env, 'workouts').map(r => r[0]).join(',');
+  const hist = () => rowsOf(env, 'workouts_history');
+  const ALL = '2026-11-26,2026-11-28,2026-11-30';
+  push(full); push(full);
+  check(dates() === ALL && hist().length === 0, '同じ内容の同期では控えを作らない');
+  const log = rowsOf(env, '筋トレ記録');
+  check(JSON.stringify(log.map(r => r.join('/'))) === JSON.stringify(['2026-11-30/月/ベンチプレス/胸/1/62.5/8///', '2026-11-28/土/トレッドミル/有酸素/1///20/3/', '2026-11-26/木/ベンチプレス/胸/1/60/8///調子よい', '2026-11-26/木/ベンチプレス/胸/2/60/7///']), '読む用の表に、完了したセットだけが1行ずつ新しい順に入る');
+
+  push({}, '2026-06-05');
+  check(dates() === ALL, 'アプリのデータが消えて空で届いても、シートの記録は残る');
+  push({ '2026-12-02': day('px01', 'ベンチプレス', 'kg', [[50, 10]]) }, '2026-06-05');
+  check(dates() === ALL + ',2026-12-02', '消えたあとに新しく記録しても、前の記録は残って新しい日が足される');
+  push({ '2026-11-26': day('px01', 'ベンチプレス', 'kg', [[60, 8, false]]), '2026-12-02': day('px01', 'ベンチプレス', 'kg', [[50, 10]]) });
+  check(JSON.parse(rowsOf(env, 'workouts')[0][1]).entries[0].sets.length === 2, '未完了だけの日で上書きされない（まとめて消えたとき）');
+  check(hist().length === 0 && rowsOf(env, '筋トレ記録').length === 5, '残したときは控えは不要で、読む用の表も減らない');
+
+  const now = Object.assign({}, full, { '2026-12-02': day('px01', 'ベンチプレス', 'kg', [[50, 10]]) });
+  push(Object.assign({}, now, { '2026-12-02': day('px01', 'ベンチプレス', 'kg', [[50, 10], [50, 9]]) }));
+  check(hist().length === 0, 'セットを足しただけなら控えを作らない');
+  push(now);
+  check(hist().length === 1 && hist()[0][0] === '2026-12-02' && hist()[0][4] === '変更前', 'セットを消すと、変更前の内容を控える');
+  delete now['2026-11-28'];
+  push(now);
+  check(dates() === '2026-11-26,2026-11-30,2026-12-02' && hist().length === 2 && hist()[1][4] === '削除前' && JSON.parse(hist()[1][1]).entries[0].name === 'トレッドミル', '1日だけ消したらアプリに合わせ、消す前の内容を控える');
+
+  const env2 = ready();
+  env2.ctx.sheet_('workouts').appendRow(['2026-11-30', JSON.stringify(full['2026-11-30']), 'old']);
+  env2.ctx.retryPending();
+  check(rowsOf(env2, '筋トレ記録').length === 1, '5分おきの処理が、読む用の表を無ければ作る');
+}
+
 /* --- 朝の予約 --- */
 {
   const env = ready();
