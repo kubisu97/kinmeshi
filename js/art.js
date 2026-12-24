@@ -426,6 +426,14 @@
     px80: 'multihip', px81: 'abadd', px82: 'abadd', px83: 'multihip', px84: 'calf',
     px85: 'squat', px86: 'squat', px87: 'elliptical', px88: 'bike', px89: 'stepper',
     px92: 'curl',
+    px101: 'dbpress', px102: 'fly', px103: 'fly', px104: 'row', px105: 'deadlift',
+    px106: 'squat', px107: 'squat', px108: 'deadlift', px109: 'lunge', px110: 'shpress',
+    px111: 'shpress', px112: 'upright', px113: 'curl', px114: 'curl', px115: 'triext',
+    px116: 'curl', px117: 'torso', px131: 'cable', px132: 'cable', px133: 'seatedrow',
+    px134: 'seatedrow', px135: 'pressdown', px136: 'multihip', px137: 'multihip', px138: 'deadlift',
+    px139: 'sideraise', px140: 'frontraise', px141: 'rearraise', px142: 'seatedrow', px143: 'upright',
+    px144: 'curl', px145: 'curl', px146: 'pressdown', px147: 'triext', px148: 'crunch',
+    px149: 'torso', px150: 'torso',
   };
 
   window.exArt = function (exId, cls = '') {

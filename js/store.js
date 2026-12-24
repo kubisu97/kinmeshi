@@ -13,7 +13,7 @@ const DEFAULT_STATE = () => ({
     activity: 'mid', // low / mid / high（活動量）
     notifyTime: '21:00',
     restSec: 90,     // レストタイマー秒数
-    trainer: { url: '', token: '', gym: 'lifefit' }, // LINEトレーナー（GAS）との接続
+    trainer: { url: '', token: '' }, // LINEトレーナー（GAS）との接続
   },
   remote: { meals: {}, weights: [], plans: {}, syncedAt: 0, fullPushed: false, lineLinked: false }, // トレーナー側から届いたデータ（食事・体重・メニュー）
   inbody: [],                    // {id, date, weight, bf, muscle, bmr, seg, score}

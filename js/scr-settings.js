@@ -139,7 +139,7 @@ function renderSettings(el) {
     </section>
     <div class="list-foot">オフにすると、食事タブ・今日の食事・カロリーの目標を隠して、筋トレの記録だけのアプリになります。これまでの食事の記録は消えません。</div>
 
-    <div class="about">筋メシ v3.3.0 ・ ${meals ? 'あなた専用の筋トレ＆食事管理' : 'あなた専用の筋トレ記録'}<br>${MK_ATTRIBUTION_HTML}</div>
+    <div class="about">筋メシ v3.5.0 ・ ${meals ? 'あなた専用の筋トレ＆食事管理' : 'あなた専用の筋トレ記録'}<br>${MK_ATTRIBUTION_HTML}</div>
   `;
 
   const $ = id => el.querySelector(id);
@@ -267,12 +267,6 @@ function trainerSettingsHtml() {
   const cfg = trainerCfg();
   const linked = trainerLinked();
   const r = state.remote || {};
-  const gymSel = `
-        <label class="f-label">通っているジム（メニューに使う種目）
-          <select class="input" id="tr-gym">
-            ${Object.keys(TRAINER_GYMS).map(k => `<option value="${k}" ${cfg.gym === k ? 'selected' : ''}>${esc(TRAINER_GYMS[k])}</option>`).join('')}
-          </select>
-        </label>`;
   if (!linked) {
     return `
     <section class="card" id="trainer-settings">
@@ -284,7 +278,6 @@ function trainerSettingsHtml() {
         </label>
         <button class="btn primary" id="tr-link">つなぐ</button>
         <div class="an-note" id="tr-out" style="display:none"></div>
-        ${gymSel}
       </div>
     </section>`;
   }
@@ -293,7 +286,6 @@ function trainerSettingsHtml() {
       <h2 class="card-title">🧑‍🏫 LINEトレーナー連携</h2>
       <div class="form-grid">
         <div class="tr-status" id="tr-status">✅ つながっています<br><span class="muted">${syncStatusText()}${r.syncedAt && !r.lineLinked ? '<br>※LINE側がまだ未登録です。LINEでトレーナーに何か送ってください' : ''}</span></div>
-        ${gymSel}
         <div class="btn-row">
           <button class="btn danger ghost" id="tr-unlink">接続を解除</button>
           <button class="btn ghost" id="tr-sync">今すぐ同期</button>
@@ -305,8 +297,6 @@ function trainerSettingsHtml() {
 
 function wireTrainerSettings(el) {
   const $ = id => el.querySelector(id);
-  const gym = $('#tr-gym');
-  if (gym) gym.addEventListener('change', () => { trainerCfg().gym = gym.value; saveState(); });
   const linkBtn = $('#tr-link');
   if (linkBtn) linkBtn.addEventListener('click', async () => {
     const out = $('#tr-out');
@@ -338,8 +328,7 @@ function wireTrainerSettings(el) {
   const un = $('#tr-unlink');
   if (un) un.addEventListener('click', async () => {
     if (!await confirmDlg('LINEトレーナーとの接続を解除しますか？ これまでに届いた食事・体重の表示は消えます（スプレッドシートには残ります）。', '解除する')) return;
-    const gymKeep = trainerCfg().gym;
-    state.settings.trainer = { url: '', token: '', gym: gymKeep };
+    state.settings.trainer = { url: '', token: '' };
     state.remote = { meals: {}, weights: [], plans: {}, syncedAt: 0, fullPushed: false, lineLinked: false };
     Sync.lastErr = '';
     saveState();

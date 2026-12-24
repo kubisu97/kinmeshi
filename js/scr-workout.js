@@ -324,20 +324,20 @@ function renderWorkout(el) {
 
 /* 種目追加シート */
 function openAddExercise(date, screenEl, opts = {}) {
-  let gymF = 'all';
+  let eqF = 'all';
   let filter = 'all';
   let q = '';
   const body = sheet('種目を追加', `
     <div class="seg" role="tablist" id="add-seg">
-      <button role="tab" class="${opts.mode === 'mk' ? '' : 'sel'}" data-mode="gym">ジムの種目</button>
+      <button role="tab" class="${opts.mode === 'mk' ? '' : 'sel'}" data-mode="std">定番の種目</button>
       <button role="tab" class="${opts.mode === 'mk' ? 'sel' : ''}" data-mode="mk">MoveKitで探す</button>
     </div>
     <div id="add-mk" ${opts.mode === 'mk' ? '' : 'hidden'}></div>
-    <div id="add-gym" ${opts.mode === 'mk' ? 'hidden' : ''}>
+    <div id="add-std" ${opts.mode === 'mk' ? 'hidden' : ''}>
     <input type="search" class="input" id="ex-search" placeholder="種目名・マシン名で検索">
-    <div class="chip-row" id="gym-chips">
-      <button class="chip gym sel" data-g="all">すべて</button>
-      ${Object.keys(GYMS).map(k => `<button class="chip gym" data-g="${k}">🏢 ${esc(GYMS[k])}</button>`).join('')}
+    <div class="chip-row" id="eq-chips">
+      <button class="chip eq sel" data-e="all">全器具</button>
+      ${Object.keys(EQUIPS).map(k => `<button class="chip eq" data-e="${k}">${EQUIPS[k]}</button>`).join('')}
     </div>
     <div class="chip-row" id="muscle-chips">
       <button class="chip sel" data-m="all">全部位</button>
@@ -379,7 +379,7 @@ function openAddExercise(date, screenEl, opts = {}) {
     body.querySelectorAll('#add-seg button').forEach(x => x.classList.toggle('sel', x === b));
     const mk = b.dataset.mode === 'mk';
     body.querySelector('#add-mk').hidden = !mk;
-    body.querySelector('#add-gym').hidden = mk;
+    body.querySelector('#add-std').hidden = mk;
     if (mk) showMk(q);
   }));
   if (opts.mode === 'mk') showMk(opts.q);
@@ -388,8 +388,11 @@ function openAddExercise(date, screenEl, opts = {}) {
   const renderList = () => {
     const w = workoutOf(date);
     const inToday = new Set(w ? w.entries.map(e => e.exId) : []);
+    // 同じ名前の種目を自分で作っていたら、まだ使っていない定番のほうは出さない（記録が2つに分かれないように）
+    const mine = new Set(state.customExercises.map(e => mkNorm(e.name)));
     const items = allExercises()
-      .filter(e => gymF === 'all' || (e.gyms || []).includes(gymF))
+      .filter(e => state.customExercises.includes(e) || !mine.has(mkNorm(e.name)) || lastSessionOf(e.id, date))
+      .filter(e => eqF === 'all' || exEquip(e) === eqF)
       .filter(e => filter === 'all' || e.muscle === filter)
       .filter(e => !q || e.name.toLowerCase().includes(q.toLowerCase()) || (e.desc || '').includes(q));
 
@@ -432,11 +435,11 @@ function openAddExercise(date, screenEl, opts = {}) {
   };
 
   body.querySelector('#ex-search').addEventListener('input', e => { q = e.target.value; renderList(); });
-  body.querySelectorAll('#gym-chips .chip').forEach(c => {
+  body.querySelectorAll('#eq-chips .chip').forEach(c => {
     c.addEventListener('click', () => {
-      body.querySelectorAll('#gym-chips .chip').forEach(x => x.classList.remove('sel'));
+      body.querySelectorAll('#eq-chips .chip').forEach(x => x.classList.remove('sel'));
       c.classList.add('sel');
-      gymF = c.dataset.g;
+      eqF = c.dataset.e;
       renderList();
     });
   });
@@ -548,9 +551,8 @@ function buildMenuPrompt(prefs, prevMenu, tweak) {
   L.push(`部位: ${prefs.muscles.length ? prefs.muscles.map(k => MUSCLES[k].label).join('・') : 'おまかせ'} / 時間: 約${prefs.time}分 / 強度: ${prefs.intensity}`);
   if (prefs.memo) L.push(`メモ: ${prefs.memo}`);
   L.push('', '## 使える種目（必ずこの中のexIdを使うこと）');
-  const pool = allExercises().filter(e => prefs.gym === 'all' || (e.gyms || []).includes(prefs.gym));
-  for (const e of pool) {
-    L.push(`${e.id}: ${e.name}（${MUSCLES[e.muscle].label}・${e.unit === 'kg' ? '重量kg×回数' : e.unit === 'min' ? '分（wは任意でkm）' : '自重・回数のみ'}）`);
+  for (const e of allExercises()) {
+    L.push(`${e.id}: ${e.name}（${MUSCLES[e.muscle].label}・${e.unit === 'kg' ? '重量kg×回数' : e.unit === 'min' ? '分（wは任意でkm）' : '自重・回数のみ'}${exEquip(e) ? `・${EQUIPS[exEquip(e)]}` : ''}）`);
   }
   if (prevMenu && tweak) {
     L.push('', '## さっき提案してくれたメニュー', JSON.stringify(prevMenu));
@@ -615,14 +617,8 @@ function openAiMenu(date, screenEl) {
         </select>
       </label>
     </div>
-    <label class="f-label" style="margin-top:8px">場所
-      <select class="input" id="am-gym">
-        <option value="all">どこでも</option>
-        ${Object.keys(GYMS).map(k => `<option value="${k}">🏢 ${esc(GYMS[k])}</option>`).join('')}
-      </select>
-    </label>
     <label class="f-label" style="margin-top:8px">メモ（任意）
-      <input type="text" class="input" id="am-memo" placeholder="例: 腰が痛いので腰にやさしく">
+      <input type="text" class="input" id="am-memo" placeholder="例: ダンベル中心で、腰にやさしく">
     </label>
     <button class="btn primary big" id="menu-gen" style="margin-top:12px">メニューを作ってもらう</button>
     <div id="menu-out"></div>
@@ -636,7 +632,6 @@ function openAiMenu(date, screenEl) {
     muscles: [...body.querySelectorAll('#am-muscles .chip.sel')].map(c => c.dataset.m),
     time: body.querySelector('#am-time').value,
     intensity: body.querySelector('#am-int').value,
-    gym: body.querySelector('#am-gym').value,
     memo: body.querySelector('#am-memo').value.trim(),
   });
 
@@ -996,9 +991,9 @@ function openRoutine(rid, date, screenEl) {
 /* ---------- 種目の成長グラフ（推定1RM） ---------- */
 function epley1rm(w, r) { return r > 1 ? w * (1 + r / 30) : w; }
 
-function openExerciseTrend(exId) {
-  const ex = exById(exId);
-  if (!ex) return;
+/* その種目の日ごとの成績（重量種目はその日の推定MAX、ほかは回数・分の最大） */
+function exerciseSessions(ex) {
+  const exId = ex.id;
   const sessions = [];
   for (const d of Object.keys(state.workouts).sort()) {
     const entry = (state.workouts[d].entries || []).find(e => e.exId === exId && e.sets.some(s => s.done));
@@ -1013,8 +1008,16 @@ function openExerciseTrend(exId) {
       sessions.push({ d, v: best, sub: fmtSets(done, ex.unit, ex) });
     }
   }
+  return sessions;
+}
+function trendUnit(ex) { return ex.unit === 'kg' ? 'kg' : ex.unit === 'min' ? '分' : '回'; }
+
+function openExerciseTrend(exId) {
+  const ex = exById(exId);
+  if (!ex) return;
+  const sessions = exerciseSessions(ex);
   const isKg = ex.unit === 'kg';
-  const unitLabel = isKg ? 'kg' : (ex.unit === 'min' ? '分' : '回');
+  const unitLabel = trendUnit(ex);
   const best = sessions.length ? Math.max(...sessions.map(s => s.v)) : 0;
   const body = sheet(`📈 ${ex.name}の成長`, `
     ${sessions.length ? `

@@ -153,12 +153,11 @@ function buildAdvisorMenuPrompt() {
   L.push('', '## 私の記録', buildAdvisorContext());
   L.push('', '## これまでの会話（希望が出ていれば必ず反映すること）', advConversationText());
   L.push('', `## 使える種目（必ずこの中のexIdを使うこと。他のIDは禁止）`);
-  L.push(`※gym表記: ${Object.keys(GYMS).map(k => `${k}=${GYMS[k]}`).join(' / ')}。会話でジムの指定がなければどこの種目を使ってもよい。`);
   for (const e of allExercises()) {
-    L.push(`${e.id}: ${e.name}（${MUSCLES[e.muscle].label}・${e.unit === 'kg' ? '重量kg×回数' : e.unit === 'min' ? '分（rに分）' : '自重・回数のみ'}・gym:${(e.gyms || ['h', 'l']).join('')}）`);
+    L.push(`${e.id}: ${e.name}（${MUSCLES[e.muscle].label}・${e.unit === 'kg' ? '重量kg×回数' : e.unit === 'min' ? '分（rに分）' : '自重・回数のみ'}${exEquip(e) ? `・${EQUIPS[exEquip(e)]}` : ''}）`);
   }
   L.push('', `## ルール
-- 会話で部位・時間・ジム・体調の希望が出ていればそれを最優先。なければ記録から判断する
+- 会話で部位・時間・器具・体調の希望が出ていればそれを最優先。なければ記録から判断する
 - 数日空いている部位を優先。直近のセッションと同じ部位の連続は避ける（同部位は中2〜3日）
 - 重量(w)は【直近14日のトレーニング記録】の実績を基準に漸進的に上げる。実績のない種目は控えめに
 - 自重種目はwを省略、有酸素はrに分数を入れる

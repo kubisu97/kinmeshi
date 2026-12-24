@@ -56,6 +56,9 @@ function renderCalendar(el) {
     <div id="cal-detail">${calDetailHtml(App.calSel)}</div>
     <button class="btn tinted big" id="cal-export">筋トレの記録を書き出す</button>
 
+    <h2 class="section-title">種目ごとの伸び</h2>
+    <section class="card gr-card">${growthListHtml()}</section>
+
     <h2 class="section-title">体組成の推移</h2>
     <section class="card">${inbodyTrendHtml()}</section>
 
@@ -79,6 +82,12 @@ function renderCalendar(el) {
     c.addEventListener('click', () => { App.calSel = c.dataset.d; renderCalendar(el); });
   });
   wireCalDetail(el);
+  el.querySelectorAll('[data-growth]').forEach(b => b.addEventListener('click', () => openExerciseTrend(b.dataset.growth)));
+  const more = el.querySelector('#gr-more');
+  if (more) more.addEventListener('click', () => {
+    el.querySelectorAll('.gr-row[hidden]').forEach(r => { r.hidden = false; });
+    more.remove();
+  });
   el.querySelector('#cal-export').addEventListener('click', openWorkoutExport);
   wireProgressPhotos(el);
   wireWeeklyReport(el);
@@ -134,6 +143,44 @@ function wireCalDetail(el) {
   if (ow) ow.addEventListener('click', () => { App.wDate = App.calSel; switchTab('workout'); });
   const om = el.querySelector('#cal-open-meals');
   if (om) om.addEventListener('click', () => { App.mDate = App.calSel; switchTab('meals'); });
+}
+
+/* ---------- 種目ごとの伸び（最初の記録 → 最新の記録） ---------- */
+const GROWTH_SHOW = 6;
+function sparkline(vals) {
+  if (vals.length < 2) return '<span class="gr-spark"></span>';
+  const W = 64, H = 26, p = 4;
+  const min = Math.min(...vals), range = (Math.max(...vals) - min) || 1;
+  const xy = vals.map((v, i) => [p + (W - p * 2) * i / (vals.length - 1), Math.max(...vals) === min ? H / 2 : H - p - (H - p * 2) * (v - min) / range]);
+  const [lx, ly] = xy[xy.length - 1];
+  return `<svg class="gr-spark" viewBox="0 0 ${W} ${H}" aria-hidden="true">
+    <polyline points="${xy.map(q => q.map(n => n.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="var(--c-p)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3" fill="var(--c-p)"/></svg>`;
+}
+function growthListHtml() {
+  const ids = new Set();
+  for (const w of Object.values(state.workouts)) {
+    for (const e of w.entries || []) if (e.sets.some(s => s.done)) ids.add(e.exId);
+  }
+  // 最近やった種目を上に
+  const list = [...ids].map(exById).filter(Boolean)
+    .map(ex => ({ ex, ss: exerciseSessions(ex) }))
+    .sort((a, b) => b.ss[b.ss.length - 1].d.localeCompare(a.ss[a.ss.length - 1].d) || b.ss.length - a.ss.length);
+  if (!list.length) return '<div class="empty-note small">筋トレを記録すると、種目ごとの伸びがここに出ます</div>';
+  return list.map(({ ex, ss }, i) => {
+    const first = ss[0], last = ss[ss.length - 1], u = trendUnit(ex);
+    const diff = round1(last.v - first.v);
+    const change = ss.length < 2 ? '<span class="gr-diff">まだ1回</span>'
+      : `<span class="gr-diff${diff > 0 ? ' up' : ''}">${diff > 0 ? '+' : diff < 0 ? '−' : '±'}${Math.abs(diff)}${u}</span>`;
+    return `
+      <button class="gr-row" data-growth="${esc(ex.id)}" ${i >= GROWTH_SHOW ? 'hidden' : ''}>
+        <span class="gr-t"><b>${esc(ex.name)}</b><small>${ss.length < 2 ? fmtDateJa(first.d) : `${fmtDateJa(first.d)}から ${ss.length}回`}</small></span>
+        ${sparkline(ss.slice(-12).map(x => x.v))}
+        <span class="gr-v"><b>${last.v}<i>${u}</i></b>${change}</span>
+      </button>`;
+  }).join('')
+    + (list.length > GROWTH_SHOW ? `<button class="btn tinted small" id="gr-more">すべて見る（${list.length}種目）</button>` : '')
+    + '<div class="hint gr-note">大きい数字は最新の記録、下は最初の記録との差。kg は推定MAX（1回だけ挙げられる重さの目安）です。タップでグラフが開きます。</div>';
 }
 
 /* ---------- 体組成の推移 ---------- */

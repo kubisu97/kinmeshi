@@ -638,8 +638,8 @@ select.input { appearance: none; }
 .ib-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink2); padding: 4px 0; border-bottom: 1px solid var(--grid); }
 .ib-row:last-child { border-bottom: none; }
 .ib-row-v { flex: 1; color: var(--muted); font-variant-numeric: tabular-nums; }
-.chip.gym { border-style: dashed; }
-.chip.gym.sel { border-style: solid; }
+.chip.eq { border-style: dashed; }
+.chip.eq.sel { border-style: solid; }
 
 /* ---------- AIメニュー ---------- */
 .menu-title { font-size: 16px; font-weight: 800; margin: 12px 0 6px; }
@@ -812,8 +812,8 @@ a.btn { display: flex; align-items: center; justify-content: center; gap: 6px; t
 /* チップ */
 .chip { background: var(--fill); border: none; color: var(--ink); padding: 5px 12px; font-size: 13px; font-weight: 600; }
 .chip.sel { background: var(--accent); color: var(--accent-ink); }
-.chip.gym { border: 1px dashed var(--baseline); background: transparent; }
-.chip.gym.sel { border: 1px solid var(--accent); background: var(--accent); }
+.chip.eq { border: 1px dashed var(--baseline); background: transparent; }
+.chip.eq.sel { border: 1px solid var(--accent); background: var(--accent); }
 
 /* 入力欄 */
 .input { background: var(--fill); border: none; border-radius: 12px; padding: 12px; color: var(--ink); }
@@ -1175,3 +1175,22 @@ select.input {
   .tabbar button { font-size: 10px; }
   #rest-timer .rt-label { display: none; }
 }
+
+/* ---------- v3.4.0 種目ごとの伸び（記録タブ） ---------- */
+.gr-card { padding: 6px 16px 14px; }
+.gr-row {
+  appearance: none; border: none; background: none; width: 100%; padding: 12px 0; cursor: pointer; font-family: inherit;
+  color: var(--ink); text-align: left; display: flex; align-items: center; gap: 12px; border-bottom: .5px solid var(--sep);
+}
+.gr-row:active { opacity: .6; }
+.gr-t { flex: 1; min-width: 0; }
+.gr-t b { display: block; font-size: 15px; font-weight: 600; line-height: 1.4; }
+.gr-t small { font-size: 12px; color: var(--muted); }
+.gr-spark { width: 64px; height: 26px; flex: none; }
+.gr-v { flex: none; min-width: 74px; text-align: right; font-variant-numeric: tabular-nums; }
+.gr-v b { display: block; font-size: 18px; font-weight: 700; line-height: 1.3; }
+.gr-v i { font-style: normal; font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 1px; }
+.gr-diff { font-size: 13px; font-weight: 600; color: var(--muted); }
+.gr-diff.up { color: var(--accent-text); }
+#gr-more { width: 100%; margin-top: 12px; }
+.gr-note { margin-top: 12px; }

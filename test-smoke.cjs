@@ -75,8 +75,29 @@ const PORT = 4327;
   await page.click('.tabbar button[data-tab="workout"]');
   await page.waitForTimeout(300);
   await page.click('#add-ex');
-  await page.waitForSelector('.chip.gym');
-  check(await page.$$eval('.chip.gym', e => e.length) === 5, 'ジムチップ（すべて＋4店舗）が出る');
+  await page.waitForSelector('.chip.eq');
+  check(!/ホリデイ|LifeFit|ジムの種目/.test(await page.textContent('#sheet-body')), '種目の追加にジムの分けが出ない');
+  const listNames = () => page.$$eval('#ex-list .ex-item-name', e => e.map(x => x.textContent));
+  await page.click('.chip.eq[data-e="db"]');
+  const dbs = await listNames();
+  check(dbs.length >= 25 && dbs.includes('ダンベルショルダープレス') && dbs.includes('サイドレイズ') && !dbs.includes('ベンチプレス'), `ダンベルで絞れる（${dbs.length}種目）`);
+  await page.click('.chip.eq[data-e="cb"]');
+  const cbs = await listNames();
+  check(cbs.length >= 20 && cbs.includes('フェイスプル') && cbs.includes('ケーブルプレスダウン') && !cbs.includes('ダンベルカール'), `ケーブルで絞れる（${cbs.length}種目）`);
+  await page.click('#muscle-chips [data-m="arms"]');
+  check((await listNames()).includes('ケーブルカール') && !(await listNames()).includes('フェイスプル'), '器具と部位を組み合わせて絞れる');
+  const data = await page.evaluate(() => {
+    const ids = PRESET_EXERCISES.map(e => e.id), names = PRESET_EXERCISES.map(e => e.name);
+    return { uniq: new Set(ids).size === ids.length && new Set(names).size === names.length,
+      noEq: PRESET_EXERCISES.filter(e => e.muscle !== 'cardio' && !EQUIPS[e.eq]).map(e => e.id),
+      noArt: PRESET_EXERCISES.filter(e => exArt(e.id) === exArt('zzz')).map(e => e.id) };
+  });
+  check(data.uniq && !data.noEq.length && !data.noArt.length, `種目のID・名前が重ならず、器具と絵がそろっている ${data.noEq}${data.noArt}`);
+  await page.evaluate(() => { state.customExercises.push({ id: 'cdup', name: 'ケーブル カール', muscle: 'arms', unit: 'kg' }); });
+  await page.click('.chip.eq[data-e="cb"]');
+  const dup = (await listNames()).filter(n => n.replace(' ', '') === 'ケーブルカール');
+  check(dup.length === 1 && dup[0] === 'ケーブル カール', '同じ名前の自作種目があれば、そちらだけ出す');
+  await page.evaluate(() => { state.customExercises = state.customExercises.filter(e => e.id !== 'cdup'); });
   await page.click('#sheet-close');
 
   /* 筋トレ: ルーチンを今日にセット */
@@ -121,7 +142,7 @@ const PORT = 4327;
   await page.click('.tabbar button[data-tab="settings"]');
   await page.waitForTimeout(300);
   const st = await page.textContent('#screen');
-  check(/v3\.3\.0/.test(st), 'バージョン表示が v3.3.0');
+  check(/v3\.5\.0/.test(st), 'バージョン表示が v3.5.0');
   check(/LINEトレーナー連携/.test(st) && /InBody連携/.test(st) && /AI設定/.test(st) && /データ/.test(st), '設定の各セクションが出る');
   await page.fill('#st-kcal', '2000');
   await page.dispatchEvent('#st-kcal', 'change');

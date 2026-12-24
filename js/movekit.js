@@ -354,6 +354,9 @@ function mkToExercise(slug) {
   if (have) return have;
   const desc = (x.desc.split(/(?<=。)/)[0] || '').slice(0, 60);
   const ex = { id: 'c' + uid(), name: mkName(x), muscle: mkAppMuscle(x), unit: mkUnit(x), mk: slug, desc };
+  const eq = { Dumbbell: 'db', 'Cable Machine': 'cb', Barbell: 'bb', Machine: 'mc' };
+  const hit = Object.keys(eq).find(k => x.eq.includes(k));
+  if (hit) ex.eq = eq[hit];
   state.customExercises.push(ex);
   saveState();
   return ex;

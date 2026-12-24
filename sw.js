@@ -1,5 +1,5 @@
 /* 筋メシ - Service Worker（オフライン対応） */
-const CACHE = 'kinmeshi-v3.3.0';
+const CACHE = 'kinmeshi-v3.5.0';
 const ASSETS = [
   './',
   './index.html',

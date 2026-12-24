@@ -11,11 +11,8 @@ const SYNC_TIMEOUT_MS = 30000;
 
 const Sync = { busy: false, again: false, timer: null, internal: false, lastErr: '', lastTry: 0 };
 
-/* 通っているジム → 使える種目の絞り込み */
-const TRAINER_GYMS = { lifefit: 'LifeFit（全店）', l: GYMS.l, n: GYMS.n, k: GYMS.k, h: GYMS.h, all: 'すべての種目' };
-
 function trainerCfg() {
-  if (!state.settings.trainer) state.settings.trainer = { url: '', token: '', gym: 'lifefit' };
+  if (!state.settings.trainer) state.settings.trainer = { url: '', token: '' };
   return state.settings.trainer;
 }
 function trainerLinked() { const t = trainerCfg(); return !!(t.url && t.token); }
@@ -37,13 +34,7 @@ function parseConnectCode(code) {
 }
 
 function trainerCatalog() {
-  const gym = trainerCfg().gym || 'lifefit';
-  const usable = (e) => {
-    if (gym === 'all' || !Array.isArray(e.gyms)) return true; // 自分で足した種目はいつでも使える
-    if (gym === 'lifefit') return e.gyms.some(g => g === 'l' || g === 'n' || g === 'k');
-    return e.gyms.includes(gym);
-  };
-  return allExercises().filter(usable).map(e => ({ id: e.id, name: e.name, muscle: e.muscle, unit: e.unit }));
+  return allExercises().map(e => ({ id: e.id, name: e.name, muscle: e.muscle, unit: e.unit }));
 }
 
 function buildSyncPayload() {
@@ -66,7 +57,6 @@ function buildSyncPayload() {
     v: 1, action: 'sync', token: cfg.token, today,
     profile: {
       goal: s.profile.goal, weight: s.profile.weight, targets: s.targets, activity: s.activity,
-      gym: TRAINER_GYMS[cfg.gym] || TRAINER_GYMS.lifefit,
       body: typeof inbodyInsightText === 'function' ? inbodyInsightText() : '',
     },
     catalog: trainerCatalog(),

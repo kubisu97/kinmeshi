@@ -105,10 +105,10 @@ const GOOD_CODE = code(GAS_URL, 'tok123');
     /* 送った中身 */
     const req = st.requests[st.requests.length - 1];
     check(/^text\/plain/.test(req.contentType), 'text/plain で送る（事前確認のリクエストを出さない）');
-    check(req.body.action === 'sync' && req.body.today === d0 && req.body.profile.goal === 'cut' && req.body.profile.targets.kcal === 2200 && req.body.profile.gym === 'LifeFit（全店）', 'プロフィール・目標・ジムを送る');
+    check(req.body.action === 'sync' && req.body.today === d0 && req.body.profile.goal === 'cut' && req.body.profile.targets.kcal === 2200 && !('gym' in req.body.profile), 'プロフィール・目標を送る（ジムは送らない）');
     check(/体重68\.9kg/.test(req.body.profile.body), '最新の体組成（InBody）を送る');
     const ids = req.body.catalog.map(e => e.id);
-    check(ids.includes('px01') && ids.includes('cx1') && !ids.includes('px77') && ids.includes('px85'), '種目の一覧はLifeFitで使えるもの＋自分で足した種目（ホリデイ専用は除く）');
+    check(ids.includes('px01') && ids.includes('cx1') && ids.includes('px77') && ids.includes('px85') && ids.includes('px131'), '種目の一覧は定番すべて＋自分で足した種目');
     check(JSON.stringify(Object.keys(req.body.catalog[0]).sort()) === JSON.stringify(['id', 'muscle', 'name', 'unit']), '種目の一覧は必要な項目だけ');
     const w = req.body.workouts.days[d3];
     check(w && w.entries[0].name === 'ベンチプレス' && w.entries[0].muscle === 'chest' && w.entries[0].sets.length === 3 && w.entries[0].sets[2].done === false && w.memo === '肩が少し重い', '筋トレの記録を種目名・完了フラグ・メモつきで送る');
@@ -226,12 +226,12 @@ const GOOD_CODE = code(GAS_URL, 'tok123');
 
     /* 解除 */
     await tab(page, 'settings');
-    await page.selectOption('#tr-gym', 'h');
+    check(!(await page.$('#tr-gym')), '設定にジムの選択が出ない');
     await page.click('#tr-unlink');
     await page.click('#cf-yes');
     await page.waitForSelector('#tr-code');
     const s3 = await readState(page);
-    check(s3.settings.trainer.token === '' && s3.settings.trainer.gym === 'h' && Object.keys(s3.remote.meals).length === 0 && Object.keys(s3.remote.plans).length === 0, '解除すると接続と届いたデータを消す（ジムの選択は残す）');
+    check(s3.settings.trainer.token === '' && Object.keys(s3.remote.meals).length === 0 && Object.keys(s3.remote.plans).length === 0, '解除すると接続と届いたデータを消す');
     check(s3.workouts[d0].entries.length === 1, '解除しても筋トレの記録は残る');
     const m = st.requests.length;
     await page.evaluate(() => trainerSync());
@@ -240,7 +240,7 @@ const GOOD_CODE = code(GAS_URL, 'tok123');
     check(page._errs.length === 0, `JSエラーなし (${page._errs.slice(0, 2).join(';').slice(0, 200)})`);
   }
 
-  /* ============ ジムの絞り込み・未連携のLINE ============ */
+  /* ============ ジムで絞らない・未連携のLINE ============ */
   {
     const page = await freshPage();
     const st = { requests: [], remote: Object.assign(makeRemote(), { lineLinked: false, plans: {}, meals: {}, weights: [] }) };
@@ -249,7 +249,7 @@ const GOOD_CODE = code(GAS_URL, 'tok123');
     await open(page);
     await page.waitForFunction(() => state.remote.syncedAt > 0);
     const ids = st.requests[0].body.catalog.map(e => e.id);
-    check(ids.includes('px77') && !ids.includes('px85'), 'ジムをホリデイにすると、種目の一覧もホリデイのものになる');
+    check(ids.includes('px77') && ids.includes('px85') && ids.includes('px101'), '以前ジムを選んでいても、すべての種目をトレーナーに渡す');
     check(/まだ届いていません/.test(await screenText(page)), 'メニューが無い日は、LINEで頼めることを案内する');
     check(!(await page.$('#weight-card svg')), '体重が1件だけならグラフは出さない');
     await tab(page, 'settings');
